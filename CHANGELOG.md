@@ -24,6 +24,13 @@
 
 - 同步 `README.md`、`llms.txt`、`llms-full.txt` 与 Skill 文档至五工具面、全文取回流程与审计准入说明。
 
+## [0.3.1] - 2026-11-29
+
+### Fixed
+
+- 默认 stdio 冒烟与边界测试使用临时 SQLite 数据库和本机测试替身。已登录应用的只读集成检查可通过 `node tests/smoke.test.js --live` 运行。
+- MCPB 包含运行时使用的 Swift OCR 文件。npm 和 MCPB 构建分别校验自己的临时包，并在成功后更新对应产物。
+
 ## [0.3.0] - 2026-11-13
 
 ### Changed

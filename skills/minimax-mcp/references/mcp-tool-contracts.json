@@ -2,7 +2,7 @@
   "contractVersion": 1,
   "server": {
     "name": "minimax-mcp",
-    "version": "0.1.0",
+    "version": "0.3.1",
     "transport": "stdio"
   },
   "tools": [

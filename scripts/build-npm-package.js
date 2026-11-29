@@ -34,16 +34,13 @@ function sh(cmd, args, cwd) {
   return execFileSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 }
 
-function main() {
-  fs.rmSync(DIST, { recursive: true, force: true });
-  fs.mkdirSync(DIST, { recursive: true });
-
-  const packOut = sh('npm', ['pack', '--pack-destination', DIST, '--silent'], ROOT);
+function buildTarball(workDir) {
+  const packOut = sh('npm', ['pack', '--pack-destination', workDir, '--silent'], ROOT);
   const tarball = packOut.trim().split('\n').pop().trim();
-  const tarballPath = path.join(DIST, tarball);
+  const tarballPath = path.join(workDir, tarball);
   if (!fs.existsSync(tarballPath)) {
     console.error(`npm pack 没产出 tarball：${tarball}`);
-    process.exit(1);
+    throw new Error('npm package verification failed');
   }
 
   const listing = sh('tar', ['-tzf', tarballPath], ROOT);
@@ -72,9 +69,16 @@ function main() {
   if (problems.length) {
     console.error('\n有问题:');
     for (const p of problems) console.error(`  - ${p}`);
-    process.exit(1);
+    throw new Error('npm package verification failed');
   }
+  fs.renameSync(tarballPath, path.join(DIST, tarball));
   console.log('\nnpm 包校验通过');
 }
 
-main();
+fs.mkdirSync(DIST, { recursive: true });
+const workDir = fs.mkdtempSync(path.join(DIST, '.npm-pack-'));
+try {
+  buildTarball(workDir);
+} finally {
+  fs.rmSync(workDir, { recursive: true, force: true });
+}

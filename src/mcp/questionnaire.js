@@ -66,7 +66,7 @@ function normalizeSelections(detail, raw) {
   // 必填步骤必须有答案
   for (const s of steps) {
     if (s.required === false) continue;
-    if (!out.some((a) => a.stepId === s.stepId)) {
+    if (!seen.has(s.stepId)) {
       errors.push(`缺少必答步骤: ${s.stepId}`);
     }
   }

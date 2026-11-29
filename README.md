@@ -89,3 +89,7 @@ node scripts/install-watch-agent.js --uninstall
 - 文档索引：[docs/README.md](docs/README.md)
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 许可证：[MIT](LICENSE)
+
+运行 `npm run pack:npm` 或 `npm run pack:mcpb` 可在 `dist/` 生成对应安装包，两种格式可同时保留。
+
+`npm test` 使用临时数据运行回归和 stdio 冒烟。验证已登录桌面应用时，单独运行 `node tests/smoke.test.js --live`。

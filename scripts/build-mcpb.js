@@ -11,7 +11,6 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
-const STAGE = path.join(DIST, 'mcpb-stage');
 
 function sh(cmd, args, cwd) {
   return execFileSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
@@ -31,6 +30,7 @@ const COPY = [
   'src',
   'scripts/launch-with-debug.js',
   'scripts/mac_gui.py',
+  'scripts/ocr.swift',
   'skills',
 ];
 
@@ -49,25 +49,18 @@ function pruneJunk(dir) {
   sh('find', [dir, '-type', 'f', '-name', '*.jpg', '-delete']);
 }
 
-function main() {
-  // 只清自己的暂存目录，别把 npm pack 的产物一起删了
-  fs.rmSync(STAGE, { recursive: true, force: true });
-  fs.rmSync(path.join(DIST, 'verify'), { recursive: true, force: true });
-  fs.mkdirSync(STAGE, { recursive: true });
-
+function buildBundle(workDir) {
+  const stage = path.join(workDir, 'stage');
+  const serverDir = path.join(stage, 'server');
   for (const item of COPY) {
     const from = path.join(ROOT, item);
-    if (!fs.existsSync(from)) {
-      console.error(`缺文件: ${item}`);
-      process.exit(1);
-    }
-    copyFiltered(from, path.join(STAGE, item));
+    if (!fs.existsSync(from)) throw new Error(`缺文件: ${item}`);
+    copyFiltered(from, path.join(serverDir, item));
   }
-  // 拷过来的 src 里含 tests，bundle 不需要
-  fs.rmSync(path.join(STAGE, 'src/mcp/tasks.js.bak'), { force: true });
-  pruneJunk(STAGE);
+  fs.rmSync(path.join(serverDir, 'src/mcp/tasks.js.bak'), { force: true });
+  pruneJunk(serverDir);
 
-  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const pkg = JSON.parse(fs.readFileSync(path.join(serverDir, 'package.json'), 'utf8'));
   const manifest = {
     manifest_version: '0.2',
     name: pkg.name,
@@ -88,36 +81,36 @@ function main() {
     },
     user_config: {},
   };
-  fs.writeFileSync(path.join(STAGE, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  fs.writeFileSync(path.join(stage, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 
-  // MCPB 约定：入口在 server/ 下
-  const serverDir = path.join(STAGE, 'server');
-  fs.mkdirSync(serverDir, { recursive: true });
-  for (const item of COPY) {
-    const from = path.join(STAGE, item);
-    if (fs.existsSync(from)) {
-      copyFiltered(from, path.join(serverDir, item));
-      fs.rmSync(from, { recursive: true, force: true });
-    }
-  }
+  // zip updates an existing archive in-place. Always create a new archive,
+  // then publish only the bytes we extracted and verified.
+  const archive = path.join(workDir, 'candidate.mcpb');
+  sh('zip', ['-r', '-q', archive, 'manifest.json', 'server'], stage);
+  const verifyDir = path.join(workDir, 'verify');
+  fs.mkdirSync(verifyDir);
+  sh('unzip', ['-q', archive, '-d', verifyDir], workDir);
+  sh(process.execPath, ['-e', 'require(process.argv[1])', path.join(verifyDir, manifest.server.entry_point)], verifyDir);
 
-  const out = path.join(DIST, `${pkg.name}-${pkg.version}.mcpb`);
-  sh('zip', ['-r', '-q', out, 'manifest.json', 'server'], STAGE);
-
-  const size = fs.statSync(out).size;
-  const listing = sh('unzip', ['-l', out], DIST);
-  const count = (listing.match(/\n\s+\d+\s+/g) || []).length;
-  console.log(`bundle: ${path.basename(out)}`);
+  const size = fs.statSync(archive).size;
+  const count = sh('unzip', ['-Z1', archive], workDir).trimEnd().split('\n').length;
+  const filename = `${pkg.name}-${pkg.version}.mcpb`;
+  fs.renameSync(archive, path.join(DIST, filename));
+  console.log(`bundle: ${filename}`);
   console.log(`大小: ${(size / 1024).toFixed(1)} KB`);
-  console.log(`文件数: ${count}`);
+  console.log(`条目数: ${count}`);
   console.log(`manifest_version: ${manifest.manifest_version} | entry: ${manifest.server.entry_point}`);
-
-  // 校验：解出来必须能 require 得动
-  const verifyDir = path.join(DIST, 'verify');
-  fs.mkdirSync(verifyDir, { recursive: true });
-  sh('unzip', ['-q', out, '-d', verifyDir], DIST);
-  sh(process.execPath, ['-e', `require(${JSON.stringify(path.join(verifyDir, 'server/mcp-server.js'))})`], DIST);
   console.log('\nMCPB 校验通过（解包后能正常 require）');
+}
+
+function main() {
+  fs.mkdirSync(DIST, { recursive: true });
+  const workDir = fs.mkdtempSync(path.join(DIST, '.mcpb-'));
+  try {
+    buildBundle(workDir);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
 }
 
 main();

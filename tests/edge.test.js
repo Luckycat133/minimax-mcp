@@ -10,10 +10,28 @@ const assert = require('node:assert');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
+const { mock } = require('node:test');
+const childProcess = require('node:child_process');
+const { createRuntimeFixture } = require('./helpers/runtime-db');
 
 // 把数据目录指到临时目录：watch/audit/tasks 会写文件，不隔离就会污染真实状态
 const TMP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'minimax-mcp-test-'));
+process.on('exit', () => fs.rmSync(TMP_HOME, { recursive: true, force: true }));
+const fixture = createRuntimeFixture(TMP_HOME);
 process.env.MINIMAX_MCP_HOME = TMP_HOME;
+process.env.MINIMAX_DB_PATH = fixture.dbPath;
+process.env.MINIMAX_SQLITE_BIN = 'sqlite3';
+
+// Only the fixture's read-only SQLite queries reach a subprocess. Supply a
+// fixed idle time so watch decisions are independent of the host desktop.
+const execFileSync = childProcess.execFileSync;
+mock.method(childProcess, 'execFileSync', (command, args, options) => {
+  if (command === 'ioreg') return '"HIDIdleTime" = 600000000000';
+  assert.equal(command, 'sqlite3', 'unexpected desktop command');
+  assert.deepStrictEqual(args.slice(0, 3), ['-readonly', '-json', fixture.dbPath]);
+  return execFileSync(command, args, options);
+});
+mock.method(require('../src/gateway/cdp').cdp, 'isAvailable', async () => false);
 
 const ROOT = path.join(__dirname, '..');
 const db = require(path.join(ROOT, 'src/gateway/db'));
@@ -28,15 +46,6 @@ async function check(name, fn) {
     results.push({ name, pass: false, detail: err.message });
   }
 }
-async function checkAsync(name, fn) {
-  try {
-    await fn();
-    results.push({ name, pass: true });
-  } catch (err) {
-    results.push({ name, pass: false, detail: err.message });
-  }
-}
-
 /** 从工具返回里取 JSON。 */
 function payload(res) {
   return JSON.parse(res.content[0].text);
@@ -111,7 +120,8 @@ function payload(res) {
   // preview 是只读的，不该因为坐标合法就真发
   assert.strictEqual(res.isError, false, payload(res).error);
   const p = payload(res);
-  if (p.preview) assert.strictEqual(p.inputAt.x, 640);
+  assert.strictEqual(p.preview, true);
+  assert.strictEqual(p.inputAt.x, 640);
 });
 
 // ---------- 问卷规范化 ----------
@@ -177,19 +187,19 @@ function payload(res) {
   assert.ok(/不能大于/.test(payload(res).error));
 });
 
-  await checkAsync('watch 拒绝非法 policy.mode', async () => {
+  await check('watch 拒绝非法 policy.mode', async () => {
     const { callTool } = require(path.join(ROOT, 'src/mcp/handler'));
     const res = await callTool('minimax_watch', { policy: { mode: '乱来' } });
     assert.strictEqual(res.isError, true);
     assert.ok(/只能是/.test(payload(res).error));
   });
 
-  await checkAsync('read_session 能往前翻页，且页码单调变小', async () => {
+  await check('read_session 能往前翻页，且页码单调变小', async () => {
     const { callTool } = require(path.join(ROOT, 'src/mcp/handler'));
-    const candidate = db.listSessions(10).find((s) => s.messages >= 5);
-    const sid = candidate ? candidate.sessionId : db.listSessions(1)[0]?.sessionId;
+    const sid = fixture.sessionId;
     const first = payload(await callTool('minimax_read_session', { session: sid, limit: 3 }));
-    if (!first.messages || first.messages.length < 2) return; // 会话太短就跳过
+    assert.strictEqual(first.messages.length, 3);
+    assert.strictEqual(first.hasMore, true);
     const anchor = first.oldestId;
     const second = payload(await callTool('minimax_read_session', { session: sid, limit: 3, before: anchor }));
     assert.ok(second.messages.length > 0, '翻页不该空');
@@ -198,14 +208,14 @@ function payload(res) {
     }
   });
 
-  await checkAsync('events 的 since 非法时明确报错，不静默返回全部', async () => {
+  await check('events 的 since 非法时明确报错，不静默返回全部', async () => {
     const { callTool } = require(path.join(ROOT, 'src/mcp/handler'));
     const res = await callTool('minimax_events', { since: '不是时间' });
     assert.strictEqual(res.isError, true);
     assert.ok(/不是合法时间/.test(payload(res).error));
   });
 
-  await checkAsync('watch 策略可持久化，且不会冲掉没改的字段', async () => {
+  await check('watch 策略可持久化，且不会冲掉没改的字段', async () => {
     const watch = require(path.join(ROOT, 'src/gateway/watch'));
     const before = watch.loadPolicy();
     try {
@@ -231,26 +241,26 @@ function payload(res) {
     }
   });
 
-  await checkAsync('搜索能按会话标题命中，且和正文命中区分开', async () => {
+  await check('搜索能按会话标题命中，且和正文命中区分开', async () => {
     const { callTool } = require(path.join(ROOT, 'src/mcp/handler'));
     const title = db.recentlyTouchedSessions(5).map((x) => x.title).find((t) => t && t.length >= 2);
-    if (!title) return;
+    assert.strictEqual(title, 'MiniMax fixture history');
     const hits = payload(await callTool('minimax_search', { query: title.slice(0, 4), limit: 10 })).hits;
     assert.ok(hits.some((h) => h.kind === 'session'), '应该至少有一条 kind=session 的命中');
     assert.ok(hits.every((h) => h.kind === 'session' || h.kind === 'message'), 'kind 只能是 session/message');
   });
 
-  await checkAsync('搜索空关键词报错，不返回最近若干条冒充结果', async () => {
+  await check('搜索空关键词报错，不返回最近若干条冒充结果', async () => {
     const { callTool } = require(path.join(ROOT, 'src/mcp/handler'));
     const res = await callTool('minimax_search', { query: '   ' });
     assert.strictEqual(res.isError, true);
     assert.ok(/不能为空/.test(payload(res).error));
   });
 
-  await checkAsync('卡住的会话会走自动催促，并保留发送活跃守卫', async () => {
+  await check('卡住的会话会走自动催促，并保留发送活跃守卫', async () => {
     const watch = require(path.join(ROOT, 'src/gateway/watch'));
     const sid = db.listSessions(1)[0]?.sessionId;
-    assert.ok(sid, '需要一个真实会话 id');
+    assert.strictEqual(sid, fixture.sessionId);
 
     const fakeBrief = () => ({
       headline: '', counts: {}, scannedSessions: 1, quietSessions: 0,
@@ -288,7 +298,7 @@ function payload(res) {
     assert.ok(real.actions.some((a) => a.ok === true));
   });
 
-  await checkAsync('非 act 模式绝不自动催促', async () => {
+  await check('非 act 模式绝不自动催促', async () => {
     const watch = require(path.join(ROOT, 'src/gateway/watch'));
     const sid = db.listSessions(1)[0]?.sessionId;
     const calls = [];
@@ -308,6 +318,5 @@ function payload(res) {
     console.log(`${r.pass ? '[OK]  ' : '[FAIL]'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
   }
   console.log(`\n${results.length - failed.length}/${results.length} 通过`);
-  try { fs.rmSync(TMP_HOME, { recursive: true, force: true }); } catch { /* 忽略 */ }
-  process.exit(failed.length ? 1 : 0);
+  process.exitCode = failed.length ? 1 : 0;
 })();
