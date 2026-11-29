@@ -1,6 +1,6 @@
 {
   "name": "minimax-mcp",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Local-first stdio MCP server and Agent Skill that lets AI agents read and operate MiniMax Code on macOS.",
   "homepage": "https://github.com/Luckycat133/minimax-mcp",
   "repository": {
@@ -22,6 +22,9 @@
   "files": [
     "mcp-server.js",
     "src/**/*.js",
+    "scripts/call.js",
+    "scripts/stdio-client.js",
+    "scripts/doctor.js",
     "scripts/launch-with-debug.js",
     "scripts/mac_gui.py",
     "scripts/ocr.swift",
@@ -33,7 +36,7 @@
   "scripts": {
     "start": "node mcp-server.js",
     "doctor": "node scripts/doctor.js",
-    "test": "node tests/contract.test.js && node tests/session-output.test.js && node tests/policy.test.js && node tests/questionnaire.test.js && node tests/ocr-match.test.js && node tests/edge.test.js && npm run test:audit && node tests/smoke.test.js && node tests/control.test.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js",
     "test:mcp": "node tests/smoke.test.js && node tests/control.test.js",
     "pack:npm": "node scripts/build-npm-package.js",
     "pack:mcpb": "node scripts/build-mcpb.js",

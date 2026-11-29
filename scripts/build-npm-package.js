@@ -19,6 +19,9 @@ const MUST_CONTAIN = [
   'package/src/gateway/db.js',
   'package/src/gateway/gui.js',
   'package/scripts/mac_gui.py',
+  'package/scripts/call.js',
+  'package/scripts/stdio-client.js',
+  'package/scripts/doctor.js',
   'package/skills/minimax-mcp/SKILL.md',
   'package/README.md',
 ];

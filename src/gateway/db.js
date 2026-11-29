@@ -182,6 +182,26 @@ function listSessions(limit = 20) {
   }));
 }
 
+/** Read the latest message once per active session. Queue tables are only needed by brief. */
+function recentSessionActivity(limit, includeQueue = false) {
+  const summary = includeQueue
+    ? `(SELECT cause FROM local_runtime_queue_pauses WHERE session_id = s.session_id) AS queue_pause_cause,
+       (SELECT count(*) FROM local_runtime_queue_items WHERE session_id = s.session_id AND status = 'queued') AS queued_items,
+       (SELECT count(*) FROM local_runtime_message_rows WHERE session_id = s.session_id) AS msgs`
+    : 'm.id AS last_id';
+  return query(
+    `SELECT s.session_id, s.title, s.status, s.updated_at_ms, s.error_message, ${summary},
+            m.role AS last_role, m.created_at_ms AS last_ms,
+            substr(json_extract(m.data_json, '$.msg_content'), 1, 200) AS last_text
+     FROM local_runtime_sessions s
+     LEFT JOIN local_runtime_message_rows m ON m.session_id = s.session_id AND m.id = (
+       SELECT id FROM local_runtime_message_rows WHERE session_id = s.session_id ORDER BY id DESC LIMIT 1
+     )
+     WHERE s.archived = 0 ORDER BY s.updated_at_ms DESC LIMIT ?`,
+    [limit]
+  );
+}
+
 function resolveSession(arg) {
   if (arg === undefined || arg === null || arg === '') return null;
   const asString = String(arg).trim();
@@ -410,31 +430,24 @@ function recentlyTouchedSessions(limit = 3) {
 /** 单个会话的标题等元信息，用于在侧栏里按文字定位。 */
 function sessionMeta(sessionId) {
   const row = one(
-    'select session_id, title, status, updated_at_ms, archived ' +
-    'from local_runtime_sessions where session_id = ? limit 1',
+    `SELECT s.session_id, s.title, s.status, s.updated_at_ms, s.archived,
+            (SELECT json_extract(data_json, '$.msg_content') FROM local_runtime_message_rows
+             WHERE session_id = target.id AND role = 'user' ORDER BY id LIMIT 1) AS first_user_message
+     FROM (SELECT ? AS id) target
+     LEFT JOIN local_runtime_sessions s ON s.session_id = target.id LIMIT 1`,
     [sessionId]
   );
-  if (!row) {
-    // 会话可能还没写进 sessions 表，退回用首条用户消息当标题
-    const first = one(
-      "select json_extract(data_json,'$.msg_content') as c from local_runtime_message_rows " +
-      "where session_id = ? and role = 'user' order by id limit 1",
-      [sessionId]
-    );
-    return { sessionId, title: '', firstUserMessage: clip(first?.c, 80), status: null };
+  const firstUserMessage = clip(row?.first_user_message, 80);
+  if (!row || row.session_id == null) {
+    return { sessionId, title: '', firstUserMessage, status: null };
   }
-  const first = one(
-    "select json_extract(data_json,'$.msg_content') as c from local_runtime_message_rows " +
-    "where session_id = ? and role = 'user' order by id limit 1",
-    [sessionId]
-  );
   return {
     sessionId: row.session_id,
     title: row.title || '',
     status: row.status,
     archived: Number(row.archived || 0),
     lastActivityMs: Number(row.updated_at_ms),
-    firstUserMessage: clip(first?.c, 80),
+    firstUserMessage,
   };
 }
 
@@ -672,6 +685,7 @@ module.exports = {
   query,
   status,
   listSessions,
+  recentSessionActivity,
   recentlyTouchedSessions,
   sessionMeta,
   resolveSession,

@@ -45,18 +45,7 @@ function oneLine(text, n = 90) {
  * 一条 SQL 拿全，避免 N+1 查询（137 个会话逐个查会很慢）。
  */
 function scanSessions(limit) {
-  return db.query(
-    'select s.session_id, s.title, s.status, s.updated_at_ms, s.error_message, ' +
-    '(select cause from local_runtime_queue_pauses qp where qp.session_id = s.session_id) as queue_pause_cause, ' +
-    '(select count(*) from local_runtime_queue_items qi where qi.session_id = s.session_id and qi.status = \'queued\') as queued_items, ' +
-    '(select count(*) from local_runtime_message_rows m where m.session_id = s.session_id) as msgs, ' +
-    "(select m.role from local_runtime_message_rows m where m.session_id = s.session_id order by m.id desc limit 1) as last_role, " +
-    "(select m.created_at_ms from local_runtime_message_rows m where m.session_id = s.session_id order by m.id desc limit 1) as last_ms, " +
-    "(select substr(json_extract(m.data_json,'$.msg_content'),1,200) from local_runtime_message_rows m where m.session_id = s.session_id order by m.id desc limit 1) as last_text " +
-    'from local_runtime_sessions s where s.archived = 0 ' +
-    'order by s.updated_at_ms desc limit ?',
-    [limit]
-  );
+  return db.recentSessionActivity(limit, true);
 }
 
 /** 后台任务最近的失败，按会话聚合（同一会话刷 10 条失败只算一件事）。 */

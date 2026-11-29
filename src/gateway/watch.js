@@ -120,15 +120,7 @@ function saveState(state) {
 
 /** 当前每个会话的关键状态。只取需要的字段，避免把整库拖进内存。 */
 function snapshot() {
-  const rows = db.query(
-    'select s.session_id, s.title, s.status, s.updated_at_ms, s.error_message, ' +
-    "(select m.id from local_runtime_message_rows m where m.session_id = s.session_id order by m.id desc limit 1) as last_id, " +
-    "(select m.role from local_runtime_message_rows m where m.session_id = s.session_id order by m.id desc limit 1) as last_role, " +
-    "(select m.created_at_ms from local_runtime_message_rows m where m.session_id = s.session_id order by m.id desc limit 1) as last_ms, " +
-    "(select substr(json_extract(m.data_json,'$.msg_content'),1,200) from local_runtime_message_rows m where m.session_id = s.session_id order by m.id desc limit 1) as last_text " +
-    'from local_runtime_sessions s where s.archived = 0 ' +
-    'order by s.updated_at_ms desc limit 300'
-  );
+  const rows = db.recentSessionActivity(300);
   const map = new Map();
   for (const r of rows) {
     map.set(r.session_id, {

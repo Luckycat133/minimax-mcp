@@ -47,7 +47,13 @@ npm run doctor
 }
 ```
 
-在本机使用 `npm link` 后，也可将 `command` 设为 `minimax-mcp` 并省略 `args`。
+在本机使用 `npm link` 或全局安装 npm 包后，客户端的 PATH 能找到 `minimax-mcp` 时，可直接使用 [MCP 配置示例](skills/minimax-mcp/assets/mcp-client-config.json)。
+
+只调用一次工具时，可在源码根目录运行以下命令。若已把该包安装为当前项目的 npm 依赖，先执行 `cd "$(npm root)/minimax-mcp"`。
+
+```sh
+node scripts/call.js minimax_session '{"query":"example","limit":1}'
+```
 
 从仓库根目录运行以下命令可启用 CDP，脚本在端口未启用时会重启 MiniMax Code。默认端口为 `9223`，就绪后可在 `minimax_status` 的 `cdp.online` 字段确认。
 

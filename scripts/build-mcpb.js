@@ -16,49 +16,27 @@ function sh(cmd, args, cwd) {
   return execFileSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 }
 
-/**
- * 只拷运行必需的东西，别把 .git / 测试 / 截图带进去。
- * 注意：走 shell 的 cp，不用 Node 的 fs.copyFileSync——宿主对 Node fs 有文件类型
- * 白名单，.py 会被拒（CODEBUDDY_BROKER_DENY）。
- */
-const COPY = [
-  'mcp-server.js',
-  'package.json',
-  'README.md',
-  'AGENTS.md',
-  'glama.json',
-  'src',
-  'scripts/launch-with-debug.js',
-  'scripts/mac_gui.py',
-  'scripts/ocr.swift',
-  'skills',
-];
-
-function copyFiltered(src, dest) {
-  // cp -R 不会自动建父目录，先 mkdir -p
-  sh('mkdir', ['-p', path.dirname(dest)]);
-  sh('cp', ['-R', src, dest]);
-}
-
-function pruneJunk(dir) {
-  sh('find', [dir, '-type', 'd', '-name', 'node_modules', '-prune', '-exec', 'rm', '-rf', '{}', '+']);
-  sh('find', [dir, '-type', 'd', '-name', '.git', '-prune', '-exec', 'rm', '-rf', '{}', '+']);
-  sh('find', [dir, '-type', 'd', '-name', 'screenshots', '-prune', '-exec', 'rm', '-rf', '{}', '+']);
-  sh('find', [dir, '-type', 'f', '-name', '*.log', '-delete']);
-  sh('find', [dir, '-type', 'f', '-name', '*.png', '-delete']);
-  sh('find', [dir, '-type', 'f', '-name', '*.jpg', '-delete']);
+// The npm packlist defines the installed runtime. Copy via shell cp because
+// some hosts block Node's fs.copyFileSync for the Python helper.
+function copyServerFiles(serverDir) {
+  const [pack] = JSON.parse(sh('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], ROOT));
+  const groups = new Map();
+  const files = new Set([...pack.files.map((file) => file.path), 'AGENTS.md', 'glama.json']);
+  for (const file of files) {
+    const dest = path.join(serverDir, path.dirname(file));
+    if (!groups.has(dest)) groups.set(dest, []);
+    groups.get(dest).push(path.join(ROOT, file));
+  }
+  for (const [dest, sources] of groups) {
+    fs.mkdirSync(dest, { recursive: true });
+    sh('cp', [...sources, dest]);
+  }
 }
 
 function buildBundle(workDir) {
   const stage = path.join(workDir, 'stage');
   const serverDir = path.join(stage, 'server');
-  for (const item of COPY) {
-    const from = path.join(ROOT, item);
-    if (!fs.existsSync(from)) throw new Error(`缺文件: ${item}`);
-    copyFiltered(from, path.join(serverDir, item));
-  }
-  fs.rmSync(path.join(serverDir, 'src/mcp/tasks.js.bak'), { force: true });
-  pruneJunk(serverDir);
+  copyServerFiles(serverDir);
 
   const pkg = JSON.parse(fs.readFileSync(path.join(serverDir, 'package.json'), 'utf8'));
   const manifest = {

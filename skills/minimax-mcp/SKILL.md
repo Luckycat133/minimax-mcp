@@ -5,15 +5,13 @@ description: "Inspect MiniMax Code (MCode) status and quota, read native session
 
 # MiniMax Code Controller (`minimax-mcp`)
 
-`minimax-mcp` is invoked headlessly via Node without mounting permanent MCP tools (zero idle context tax):
+Run a tool over stdio from the checkout root. If the project installed `minimax-mcp` as an npm dependency, first run `cd "$(npm root)/minimax-mcp"` from that project.
 
-```bash
-/Users/jack/.local/bin/node -e '
-  require("/Users/jack/Documents/DevProjects/minimax-mcp/mcp-server")
-    .callTool("<tool_name>", <json_args>)
-    .then(r => { for (const c of r.content || []) console.log(c.text); });
-'
+```sh
+node scripts/call.js minimax_session '{"query":"example","limit":1}'
 ```
+
+Pass the tool name as the first argument and its JSON arguments as the second.
 
 | Tool | Purpose |
 | :--- | :--- |
@@ -30,6 +28,6 @@ description: "Inspect MiniMax Code (MCode) status and quota, read native session
 3. **Config Boundary**: Never copy or symlink external IDE skill directories into `~/.minimax/` (`skills.external.enabled` is intentionally `false`). Full tool contracts live in [mcp-surface.md](references/mcp-surface.md).
 4. **Audit Admission**: Sends, answer submissions and Bot writes require a writable audit log. With `AUDIT_UNAVAILABLE` and `executed:false`, repair the audit directory first. Read-only previews and native stop remain available. With `audit.state:"outcome-unavailable"`, use the original receipt and session history to determine the result.
 5. **Quota Exhausted → Self-Wakeup & Resume**: Never ask the user to wake you up when MiniMax quota is exhausted (`quota.isLimited === true`, error `2056`, or `wakeup.shouldSchedule === true`).
-   - Run `minimax_status` to read `quota.resetAtMs` / `quota.waitSeconds` / `wakeup.wakeAfterSeconds`. If `cdp.online === false`, run `/Users/jack/.local/bin/node /Users/jack/Documents/DevProjects/minimax-mcp/scripts/launch-with-debug.js` first and re-check `minimax_status` to get the exact reset time.
+   - Run `minimax_status` to read `quota.resetAtMs` / `quota.waitSeconds` / `wakeup.wakeAfterSeconds`. If `cdp.online === false`, run `node scripts/launch-with-debug.js` first and re-check `minimax_status` to get the exact reset time.
    - Immediately schedule a one-shot self-wakeup timer (e.g. `schedule` with `DurationSeconds = wakeup.wakeAfterSeconds`, which adds a 30s buffer after `resetAtMs`, or 600s fallback if unavailable) whose prompt records the exact `sessionId` / Bot `target` and pending task.
    - Upon waking up, re-check `minimax_status` to confirm `quota.isLimited === false`, then resume: **Bot Studio** via `minimax_bot` `{action:"resume", target}` (or re-send a continue prompt if no pending turn remains); **Native Session** via `minimax_agent` `{sessionId, message:"额度已重置，请从上次中断处继续完成任务。", send:true}`.
