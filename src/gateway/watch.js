@@ -321,18 +321,6 @@ async function tick(opts = {}) {
         });
       }
     }
-
-    if (p.lastId && s.lastId && s.lastId > p.lastId && s.lastRole === 'assistant' && p.status === 'started' && s.status !== 'started') {
-      // 状态没变但消息推进了，也算完成（有些会话状态不落库）
-      emit({
-        key: `finished:${sid}:${s.lastId}`,
-        at: new Date(now).toISOString(),
-        type: 'finished',
-        sessionId: sid,
-        title: s.title || '',
-        detail: s.lastText.slice(0, 160),
-      });
-    }
   }
 
   // ---------- 2. 新提问 ----------
