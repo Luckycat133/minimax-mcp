@@ -5,6 +5,7 @@
  * 参考 traecnclaw-mcp-skill 的分发方式：npm tarball + MCPB + glama.json 三条路。
  */
 
+const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -39,18 +40,20 @@ function buildBundle(workDir) {
   copyServerFiles(serverDir);
 
   const pkg = JSON.parse(fs.readFileSync(path.join(serverDir, 'package.json'), 'utf8'));
+  const entryPoint = `server/${pkg.bin[pkg.name]}`;
   const manifest = {
     manifest_version: '0.2',
     name: pkg.name,
     version: pkg.version,
     description: pkg.description,
-    author: { name: 'Luckycat133' },
+    author: { name: pkg.author },
+    compatibility: { platforms: ['darwin'], runtimes: { node: pkg.engines.node } },
     server: {
-      type: 'stdio',
-      entry_point: 'server/mcp-server.js',
+      type: 'node',
+      entry_point: entryPoint,
       mcp_config: {
         command: 'node',
-        args: ['${__dirname}/server/mcp-server.js'],
+        args: ['${__dirname}/' + entryPoint],
         env: {
           MINIMAX_PYTHON: 'python3',
           MINIMAX_SQLITE_BIN: 'sqlite3',
@@ -68,7 +71,10 @@ function buildBundle(workDir) {
   const verifyDir = path.join(workDir, 'verify');
   fs.mkdirSync(verifyDir);
   sh('unzip', ['-q', archive, '-d', verifyDir], workDir);
-  sh(process.execPath, ['-e', 'require(process.argv[1])', path.join(verifyDir, manifest.server.entry_point)], verifyDir);
+  const bundled = JSON.parse(fs.readFileSync(path.join(verifyDir, 'manifest.json'), 'utf8'));
+  assert.equal(bundled.server.type, 'node', 'MCPB server.type must name the runtime');
+  assert.equal(bundled.server.entry_point, entryPoint);
+  sh(process.execPath, ['-e', 'require(process.argv[1])', path.join(verifyDir, bundled.server.entry_point)], verifyDir);
 
   const size = fs.statSync(archive).size;
   const count = sh('unzip', ['-Z1', archive], workDir).trimEnd().split('\n').length;
