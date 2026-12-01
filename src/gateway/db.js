@@ -259,7 +259,7 @@ function readSessionMessages(sid, limit, includeThinking = false, before = null,
   const rows = query(
     "select id, role, created_at_ms, " +
     "json_extract(data_json,'$.msg_content') as content, " +
-    "json_extract(data_json,'$.thinking_content') as thinking, " +
+    (includeThinking ? "json_extract(data_json,'$.thinking_content') as thinking, " : '') +
     "json_extract(data_json,'$.tool_calls') as toolCalls " +
     "from local_runtime_message_rows where session_id=? " +
     (useBefore ? 'and id < ? ' : '') +

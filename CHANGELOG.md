@@ -24,6 +24,13 @@
 
 - 同步 `README.md`、`llms.txt`、`llms-full.txt` 与 Skill 文档至五工具面、全文取回流程与审计准入说明。
 
+## [0.3.4] - 2026-12-01
+
+### Fixed
+
+- 历史读取与会话采样未请求思考内容时，SQL 不再提取及序列化 `thinking_content`，避免隐藏的大字段耗尽 sqlite3 stdout 缓冲；保留分页、Unicode 截断及显式思考内容请求合同。
+- 新增真实 MCP stdio 与隔离 SQLite 回归，验证 34 MiB 未请求思考内容不会导致 `ENOBUFS`。显式请求的超大字段仍受现有传输上限限制。
+
 ## [0.3.3] - 2026-11-29
 
 ### Fixed

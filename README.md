@@ -16,7 +16,7 @@
 | `minimax_bot` | 打开 Bot Studio、查看名册、读写对话、取消或恢复轮次、回答卡片。 |
 | `minimax_questionnaire` | 查看待答问卷、预览推荐答案、提交选项。 |
 
-历史读取与会话采样默认每条文本最多 4000 个 Unicode 字符，截断会带 `contentTruncated`/`thinkingTruncated` 和原长度。全文取回用同一 `sessionId`、`limit:1`、`before:消息id+1`、`maxChars:0`，核对返回消息 ID；思考字段另加 `includeThinking:true`。这不影响 `minimax_agent` 的最终结果。
+历史读取与会话采样默认每条文本最多 4000 个 Unicode 字符，截断会带 `contentTruncated`/`thinkingTruncated` 和原长度。全文取回用同一 `sessionId`、`limit:1`、`before:消息id+1`、`maxChars:0`，核对返回消息 ID；思考字段另加 `includeThinking:true`。这不影响 `minimax_agent` 的最终结果。 未请求思考内容时，数据库查询不再提取该字段，避免隐藏的大字段撑满传输缓冲；显式请求的超大正文或思考内容仍受现有 32 MiB sqlite3 输出上限约束。
 
 常用参数和旧调用的迁移方式见 [MCP 工具面](skills/minimax-mcp/references/mcp-surface.md)。会话、Bot 和问卷的工作流见 [MiniMax MCP Skill](skills/minimax-mcp/SKILL.md)。
 

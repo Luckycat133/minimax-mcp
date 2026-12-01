@@ -73,7 +73,33 @@ async function main() {
       assert.equal(invalid.isError, true);
     }
     const fullPage = await call({ sessionId: sid, limit: 4, maxChars: 0 });
-    console.log(JSON.stringify({ passed: true, fixture: '4 mixed Unicode messages', fullBytes: Buffer.byteLength(JSON.stringify(fullPage)), defaultBytes: Buffer.byteLength(JSON.stringify(page)) }));
+    // An unrequested field must not exhaust sqlite3's 32 MiB stdout budget.
+    // Seed the large value inside SQLite so the fixture does not need a giant argv.
+    const hiddenThinkingBytes = 34 * 1024 * 1024;
+    execFileSync('sqlite3', [dbPath,
+      "update local_runtime_message_rows set data_json = json_set(data_json, '$.thinking_content', " +
+      "replace(hex(zeroblob(17 * 1024 * 1024)), '0', 'x')) where id = 4",
+    ]);
+    const hiddenThinkingPage = await call({ sessionId: sid, limit: 4 });
+    assert.deepEqual(hiddenThinkingPage, page);
+    assert.deepEqual(await call({ sessionId: sid, limit: 4, includeThinking: false }), page);
+    assert.deepEqual(await call({ sessionId: sid, limit: 4, maxChars: 0 }), fullPage);
+    assert.deepEqual(await call({ limit: 1, perSession: 4 }), samples);
+    const newest = await call({ sessionId: sid, limit: 1 });
+    assert.deepEqual(newest.messages, [page.messages[3]]);
+    assert.equal(newest.oldestId, 4);
+    assert.equal(newest.hasMore, true);
+    const prior = await call({ sessionId: sid, limit: 1, before: newest.oldestId });
+    assert.deepEqual(prior.messages, [page.messages[2]]);
+    assert.equal(prior.oldestId, 3);
+    assert.equal(prior.hasMore, true);
+    // Explicitly requested thinking still uses the existing full/preview contracts.
+    assert.deepEqual(await call({ sessionId: sid, limit: 1, before: 3, maxChars: 0, includeThinking: true }), full);
+    assert.deepEqual(await call({ sessionId: sid, limit: 1, before: 3, maxChars: 7, includeThinking: true }), preview);
+    console.log(JSON.stringify({ passed: true, fixture: '4 mixed Unicode messages',
+      fullBytes: Buffer.byteLength(JSON.stringify(fullPage)), defaultBytes: Buffer.byteLength(JSON.stringify(page)),
+      hiddenThinkingBytes, hiddenThinkingResponseBytes: Buffer.byteLength(JSON.stringify(hiddenThinkingPage)),
+    }));
   } finally {
     client?.close();
     fs.rmSync(root, { recursive: true, force: true });
