@@ -6,6 +6,8 @@
 
 `minimax-mcp` 是 macOS 上 MiniMax Code 的本地 stdio MCP 服务和 Agent Skill。它提供会话检索、任务调度、Bot Studio 对话、问卷和额度状态。会话数据从 MiniMax 的 SQLite 运行时库只读获取，原生会话的定向控制通过 Chrome DevTools Protocol（CDP）完成。
 
+0.3.5 的后台任务观察覆盖全部活动任务；短暂数据库或落盘失败保留待处理状态，不会报告假完成或中断 stdio。
+
 ## 工具
 
 | 工具 | 用途 |

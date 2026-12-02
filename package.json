@@ -1,6 +1,6 @@
 {
   "name": "minimax-mcp",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Local-first stdio MCP server and Agent Skill that lets AI agents read and operate MiniMax Code on macOS.",
   "homepage": "https://github.com/Luckycat133/minimax-mcp",
   "repository": {

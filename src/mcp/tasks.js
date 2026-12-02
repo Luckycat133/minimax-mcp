@@ -69,6 +69,11 @@ function list(limit = 50) {
     .slice(0, limit);
 }
 
+// Poll every active task; public newest-first pagination must not hide older work.
+function listWorking() {
+  return Object.values(load()).filter((task) => task.status === 'working');
+}
+
 function update(taskId, patch) {
   const tasks = load();
   const t = tasks[taskId];
@@ -102,4 +107,4 @@ function prune(retainHours = 72) {
   return removed;
 }
 
-module.exports = { STORE_PATH, create, get, list, update, cancel, prune };
+module.exports = { STORE_PATH, create, get, list, listWorking, update, cancel, prune };

@@ -51,16 +51,20 @@ function startTaskPoller() {
   pollerStarted = true;
   const tick = () => {
     const db = require('../gateway/db');
-    for (const t of tasks.list(50)) {
-      if (t.status !== 'working') continue;
-      const r = db.checkResult(t.sessionId, t.afterMessageId || 0);
-      if (!r.done && !r.aborted) continue;
-      const status = r.aborted ? 'canceled' : 'completed';
-      const statusMessage = r.aborted ? 'MiniMax 轮次已停止' : 'MiniMax 已跑完';
-      tasks.update(t.taskId, { status, statusMessage, result: r.best?.text ?? null });
-      emit('notifications/tasks/status', { taskId: t.taskId, status, statusMessage });
+    for (const t of tasks.listWorking()) {
+      try {
+        const r = db.checkResult(t.sessionId, t.afterMessageId || 0);
+        if (!r.done && !r.aborted) continue;
+        const status = r.aborted ? 'canceled' : 'completed';
+        const statusMessage = r.aborted ? 'MiniMax 轮次已停止' : 'MiniMax 已跑完';
+        const saved = tasks.update(t.taskId, { status, statusMessage, result: r.best?.text ?? null });
+        if (saved) emit('notifications/tasks/status', { taskId: t.taskId, status, statusMessage });
+      } catch {
+        // A transient database/storage failure is not a task outcome. Keep the
+        // last durable state and retry next tick without terminating stdio.
+      }
     }
-    tasks.prune(72);
+    try { tasks.prune(72); } catch { /* Retry maintenance on the next tick. */ }
   };
   const timer = setInterval(tick, 15000);
   timer.unref();
