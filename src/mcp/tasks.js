@@ -63,15 +63,20 @@ function get(taskId) {
   return load()[taskId] || null;
 }
 
+function isTaskRecord(task) {
+  return task !== null && typeof task === 'object' && !Array.isArray(task);
+}
+
 function list(limit = 50) {
   return Object.values(load())
+    .filter(isTaskRecord)
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, limit);
 }
 
 // Poll every active task; public newest-first pagination must not hide older work.
 function listWorking() {
-  return Object.values(load()).filter((task) => task.status === 'working');
+  return Object.values(load()).filter((task) => isTaskRecord(task) && task.status === 'working');
 }
 
 function update(taskId, patch) {
@@ -98,7 +103,7 @@ function prune(retainHours = 72) {
   for (const [id, t] of Object.entries(tasks)) {
     // 用 <= ：retainHours=0 的含义是"连刚结束的也清掉"，严格小于会把同一毫秒内
     // 结束的任务漏下（测试里就撞到过）
-    if (t.status !== 'working' && t.updatedAt <= cutoff) {
+    if (isTaskRecord(t) && ['completed', 'failed', 'canceled'].includes(t.status) && t.updatedAt <= cutoff) {
       delete tasks[id];
       removed += 1;
     }

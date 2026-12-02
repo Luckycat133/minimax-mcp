@@ -118,3 +118,22 @@ test('pruning failure does not abort subsequent scheduled observations', (t) => 
   assert.equal(poll().length, 1);
   assert.equal(tasks.get('second').status, 'completed');
 });
+
+
+test('invalid historical entries stay intact while healthy tasks progress and expire', (t) => {
+  seed([['healthy', 'working'], ['expired', 'completed']]);
+  const records = JSON.parse(fs.readFileSync(tasks.STORE_PATH, 'utf8'));
+  records.expired.updatedAt = 0;
+  const unknown = { nullEntry: null, textEntry: 'legacy', arrayEntry: [], unknownState: { status: 'unknown', updatedAt: 0 } };
+  Object.assign(records, unknown);
+  fs.writeFileSync(tasks.STORE_PATH, JSON.stringify(records));
+  const checked = [];
+  t.mock.method(db, 'checkResult', (id) => { checked.push(id); return completed(); });
+  assert.equal(poll().length, 1);
+  assert.deepEqual(checked, ['healthy']);
+  assert.equal(tasks.get('healthy').status, 'completed');
+  assert.equal(tasks.get('expired'), null);
+  assert.ok(tasks.list().some(row => row.taskId === 'healthy'));
+  const saved = JSON.parse(fs.readFileSync(tasks.STORE_PATH, 'utf8'));
+  for (const [key, value] of Object.entries(unknown)) assert.deepEqual(saved[key], value);
+});
