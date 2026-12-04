@@ -410,7 +410,7 @@ function recentlyTouchedSessions(limit = 3) {
 /** 单个会话的标题等元信息，用于在侧栏里按文字定位。 */
 function sessionMeta(sessionId) {
   const row = one(
-    'select session_id, title, status, updated_at_ms, archived ' +
+    'select session_id, title, status, error_message, updated_at_ms, archived ' +
     'from local_runtime_sessions where session_id = ? limit 1',
     [sessionId]
   );
@@ -432,6 +432,7 @@ function sessionMeta(sessionId) {
     sessionId: row.session_id,
     title: row.title || '',
     status: row.status,
+    errorMessage: row.error_message || '',
     archived: Number(row.archived || 0),
     lastActivityMs: Number(row.updated_at_ms),
     firstUserMessage: clip(first?.c, 80),

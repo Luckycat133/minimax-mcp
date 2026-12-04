@@ -100,7 +100,7 @@ async function watchTask(rawOpts = {}, deps = {}) {
     // 1. 先检查目标会话是否已到达明确可返回的完成态
     const meta = db.sessionMeta(resolvedSid);
     const status = meta?.status || null;
-    const errorMsg = meta?.errorMessage || '';
+    const errorMsg = meta?.errorMessage || meta?.error || '';
 
     // 待答问卷优先唤醒，避免阻塞等待
     const currentPending = (db.pending() || []).filter((q) => !opts.sessionId || q.sessionId === resolvedSid);
@@ -163,7 +163,10 @@ async function watchTask(rawOpts = {}, deps = {}) {
         }
       }
     } else if (status === 'error') {
-      if (!resume.isQuotaErrorText(errorMsg)) {
+      const nativeMap = resume.loadNativeAutoResumeMap(db.query);
+      const nativeEntry = nativeMap.get(resolvedSid) || null;
+      const isQuota = resume.isQuotaErrorText(errorMsg) || Boolean(nativeEntry);
+      if (!isQuota) {
         return {
           event: 'TASK_ERROR',
           sessionId: resolvedSid,
@@ -183,8 +186,6 @@ async function watchTask(rawOpts = {}, deps = {}) {
       const quota = cdpUp ? await cdp.getQuotaStatus().catch(() => null) : null;
 
       if (quota && !quota.isLimited && opts.autoResume) {
-        const nativeMap = resume.loadNativeAutoResumeMap(db.query);
-        const nativeEntry = nativeMap.get(resolvedSid) || null;
         const graceUntil = nativeEntry ? Number(nativeEntry.resumeAtMs || 0) + opts.nativeGraceSeconds * 1000 : 0;
 
         if (now >= graceUntil && (now - lastResumeAttemptAt >= 60000)) {

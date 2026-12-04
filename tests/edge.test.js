@@ -84,6 +84,8 @@ function payload(res) {
     assert.ok(k in r, `缺字段 ${k}`);
   }
   assert.strictEqual(typeof r.done, 'boolean');
+  const meta = db.sessionMeta(sid);
+  assert.ok('errorMessage' in meta, 'sessionMeta 必须返回 errorMessage 供 watcher 识别 2056');
 });
 
 // ---------- 显式会话解析 ----------
