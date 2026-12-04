@@ -298,4 +298,34 @@ check('非 act 模式绝不自动催促', async () => {
   assert.strictEqual(calls.length, 0, 'observe 模式不该执行任何动作');
 });
 
+check('checkResult 多轮回执精确按 m.turn_id 关联，不被同会话旧轮次状态污染', () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const wdb = new DatabaseSync(fixture.dbPath);
+  try {
+    wdb.exec(`
+      CREATE TABLE IF NOT EXISTS local_runtime_turn_ingress (
+        turn_id TEXT PRIMARY KEY, session_id TEXT, status TEXT, accepted_sequence INTEGER, completed_at_ms INTEGER
+      );
+      INSERT OR REPLACE INTO local_runtime_sessions VALUES ('mvs_multi_turn', 'Multi turn', 'started', NULL, 9000, 0);
+      INSERT OR REPLACE INTO local_runtime_message_rows (id, session_id, role, created_at_ms, data_json, turn_id)
+        VALUES (901, 'mvs_multi_turn', 'user', 8000, '{"msg_content":"first"}', 'turn_aborted_old'),
+               (902, 'mvs_multi_turn', 'user', 9000, '{"msg_content":"second"}', 'turn_running_new');
+      INSERT OR REPLACE INTO local_runtime_turn_ingress VALUES
+        ('turn_aborted_old', 'mvs_multi_turn', 'aborted', 1, 8500),
+        ('turn_running_new', 'mvs_multi_turn', 'accepted', 2, NULL);
+    `);
+  } finally {
+    wdb.close();
+  }
+  const oldTurn = db.checkResult('mvs_multi_turn', 901);
+  assert.strictEqual(oldTurn.status, 'aborted');
+  assert.strictEqual(oldTurn.aborted, true);
+  assert.strictEqual(oldTurn.done, false);
+
+  const activeTurn = db.checkResult('mvs_multi_turn', 902);
+  assert.strictEqual(activeTurn.aborted, false, '进行中的新轮次不应串读旧轮次的 aborted 状态');
+  assert.strictEqual(activeTurn.status, 'started');
+  assert.strictEqual(activeTurn.done, false);
+});
+
 run();

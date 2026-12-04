@@ -501,7 +501,7 @@ function turnForMessage(sessionId, messageId) {
 function checkResult(sessionId, afterMessageId) {
   const turnStatus = afterMessageId > 0 && supportsTurnReceipts() ? `(
     select i.status from local_runtime_message_rows m
-    join local_runtime_turn_ingress i on m.session_id = i.session_id and i.turn_id = i.turn_id
+    join local_runtime_turn_ingress i on m.session_id = i.session_id and i.turn_id = m.turn_id
     where m.session_id = t.session_id and m.id = t.after_id and m.role = 'user'
   )` : 'null';
   // Keep the message and status reads in the same SQLite snapshot.
