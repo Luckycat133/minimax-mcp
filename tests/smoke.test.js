@@ -6,25 +6,20 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { connect } = require('../scripts/stdio-client');
+const { createCaller, listenLoopback, closeServer } = require('./helpers/check-runner');
 const contracts = require('../skills/minimax-mcp/references/mcp-tool-contracts.json');
 const examples = require('../skills/minimax-mcp/references/mcp-call-examples.json');
 const manifest = require('../glama.json');
 
 async function runSmoke(clientOptions, fixture = null) {
   const client = await connect({ ...clientOptions, timeoutMs: 25000 });
+  const call = createCaller(client);
   let passed = 0;
   let cdpOnline = false;
-  async function call(name, args, errorPattern = null) {
-    const result = await client.call(name, args);
-    const payload = JSON.parse(result.content[0].text);
-    assert.equal(result.isError, Boolean(errorPattern), payload.error);
-    if (errorPattern) assert.match(payload.error, errorPattern);
-    return payload;
-  }
   function check(label, fn) {
     return Promise.resolve().then(fn).then(() => {
       passed += 1;
-      console.log('[OK] ' + label);
+      console.log(`[OK] ${label}`);
     });
   }
 
@@ -144,7 +139,7 @@ async function runSmoke(clientOptions, fixture = null) {
         assert.equal(history.source, 'disk');
         assert.equal(history.messages[0]?.id, 'msg_fixture');
       }
-      console.log('  Bot 历史数据源 ' + history.source + '，返回 ' + history.messages.length + ' 条');
+      console.log(`  Bot 历史数据源 ${history.source}，返回 ${history.messages.length} 条`);
       await call('minimax_bot', { text: 'MCP smoke guard' }, /target/);
       await call('minimax_bot', { target: 'bot:../../wrong' }, /无效的 Bot chatId/);
       await call('minimax_bot', {
@@ -168,7 +163,7 @@ async function runSmoke(clientOptions, fixture = null) {
     await check('未知工具返回 JSON-RPC 错误', async () => {
       await assert.rejects(client.call('minimax_auto_resume'), { code: -32602 });
     });
-    console.log(passed + (fixture ? ' 组隔离 stdio MCP 检查通过' : ' 组真机 MCP 检查通过'));
+    console.log(`${passed}${fixture ? ' 组隔离 stdio MCP 检查通过' : ' 组真机 MCP 检查通过'}`);
   } finally {
     client.close();
   }
@@ -183,7 +178,6 @@ async function main() {
   assert.equal(args.length, 0, 'Usage: node tests/smoke.test.js [--live]');
   const { createRuntimeFixture } = require('./helpers/runtime-db');
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'minimax-smoke-'));
-  // CDP reports no renderer, and Bot Studio falls back to its on-disk history.
   const requests = [];
   const server = http.createServer((req, res) => {
     requests.push([req.method, req.url]);
@@ -201,11 +195,7 @@ async function main() {
     fs.writeFileSync(path.join(botDir, 'messages/bot_demo.json'), JSON.stringify([
       { id: 'msg_fixture', chatId: 'bot:demo', role: 'bot', text: 'Synthetic history' },
     ]));
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const port = server.address().port;
+    const port = await listenLoopback(server);
     await runSmoke({
       clientName: 'minimax-offline-smoke',
       nodeArgs: ['--require', __filename],
@@ -224,7 +214,7 @@ async function main() {
     assert.ok(requests.some(([, url]) => url === '/api/chats/bot:demo/messages?limit=2'));
     assert.ok(requests.every(([method]) => method === 'GET'));
   } finally {
-    if (server.listening) await new Promise((resolve) => server.close(resolve));
+    await closeServer(server);
     fs.rmSync(folder, { recursive: true, force: true });
   }
 }
@@ -235,6 +225,5 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 } else if (process.env.MINIMAX_SMOKE_FIXTURE === '1') {
-  // In the fixture child, disable discovery on the real app's fallback ports.
   require('../src/gateway/cdp').cdp.ports = [];
 }

@@ -2,8 +2,8 @@
 
 /** MCP 参数校验、工具分发、错误转换与审计。 */
 
-const path = require('path');
-const fs = require('fs');
+const path = require('node:path');
+const fs = require('node:fs');
 const db = require('../gateway/db');
 const gui = require('../gateway/gui');
 const agent = require('../gateway/agent');
@@ -13,7 +13,7 @@ const qn = require('./questionnaire');
 const brief = require('../gateway/brief');
 const audit = require('../gateway/audit');
 const ann = require('./annotations');
-const { validateArgs } = require('./validate');
+const { validateArgs, isPlainObject } = require('./validate');
 const { ALL_TOOLS } = require('./tools');
 const watch = require('../gateway/watch');
 const tasks = require('./tasks');
@@ -32,6 +32,60 @@ function fail(message, details = {}) {
   return { content: [{ type: 'text', text: JSON.stringify({ error: message, ...details }) }], isError: true };
 }
 
+function errorMessage(err) {
+  return err && typeof err.message === 'string' && err.message ? err.message : String(err);
+}
+
+function parsePayload(result) {
+  try {
+    return JSON.parse(result.content[0].text);
+  } catch {
+    return null;
+  }
+}
+
+function buildWakeup(cdpUp, quota, brQuotaErrors) {
+  if (quota?.isLimited) {
+    const rawWait = typeof quota.waitSeconds === 'number' ? quota.waitSeconds : null;
+    const wakeAfterSeconds = rawWait !== null ? Math.max(30, rawWait + 30) : 600;
+    const wakeAtMs = typeof quota.resetAtMs === 'number'
+      ? quota.resetAtMs + 30000
+      : Date.now() + wakeAfterSeconds * 1000;
+    return {
+      shouldSchedule: true,
+      reason: 'quota_limited',
+      wakeAfterSeconds,
+      wakeAtMs,
+      wakeAt: db.localTime(wakeAtMs),
+      exact: rawWait !== null,
+      instruction: rawWait !== null
+        ? `不要让用户手动唤醒：请立即给自己设一次性定时唤醒（${wakeAfterSeconds} 秒后，即重置时间 +30 秒缓冲）；醒来后先查 minimax_status 确认 quota.isLimited === false，再续跑任务（Bot 对话用 minimax_bot {action:"resume", target}；原生会话用 minimax_agent 对原 sessionId 续发指令）。`
+        : '已触达额度上限但未解析出重置时间：请给自己设 600 秒一次性定时唤醒复查 minimax_status，不要让用户手动唤醒。',
+    };
+  }
+  if (!cdpUp && brQuotaErrors > 0) {
+    const wakeAfterSeconds = 600;
+    const wakeAtMs = Date.now() + wakeAfterSeconds * 1000;
+    return {
+      shouldSchedule: true,
+      reason: 'cdp_offline_with_quota_errors',
+      wakeAfterSeconds,
+      wakeAtMs,
+      wakeAt: db.localTime(wakeAtMs),
+      exact: false,
+      instruction: '检测到近期额度受限会话但 CDP 离线，无法读取精确重置时间：请先运行 scripts/launch-with-debug.js 后重查 minimax_status 获取精确 waitSeconds，或先给自己设 600 秒一次性定时唤醒复查；不要让用户手动唤醒。',
+    };
+  }
+  if (cdpUp && quota && !quota.isLimited && brQuotaErrors > 0) {
+    return {
+      shouldSchedule: false,
+      reason: 'quota_available',
+      instruction: '当前额度已恢复可用，可直接续跑受限会话（Bot 对话用 minimax_bot {action:"resume", target}；原生会话用 minimax_agent 对原 sessionId 续发指令）。',
+    };
+  }
+  return undefined;
+}
+
 async function dispatch(name, args = {}, ctx = null) {
   try {
     switch (name) {
@@ -47,23 +101,15 @@ async function dispatch(name, args = {}, ctx = null) {
       case 'minimax_status': {
         const s = db.status();
         const pid = gui.minimaxPid();
-        s.app = {
-          running: Boolean(pid),
-          pid: pid || null,
-        };
+        s.app = { running: Boolean(pid), pid: pid || null };
         const cdpUp = await cdp.isAvailable();
-        s.cdp = {
-          online: cdpUp,
-          port: cdp.port,
-        };
+        s.cdp = { online: cdpUp, port: cdp.port };
         if (cdpUp) {
-          try {
-            s.quota = await cdp.getQuotaStatus();
-          } catch (_) {}
-        } else if (s.app.running) {
-          s.cdp.hint = 'MiniMax 正在运行但未开启 CDP 调试端口 (9223)。可用 scripts/launch-with-debug.js 启用。';
+          try { s.quota = await cdp.getQuotaStatus(); } catch {}
         } else {
-          s.cdp.hint = 'MiniMax Code 尚未运行。';
+          s.cdp.hint = s.app.running
+            ? 'MiniMax 正在运行但未开启 CDP 调试端口 (9223)。可用 scripts/launch-with-debug.js 启用。'
+            : 'MiniMax Code 尚未运行。';
         }
 
         let brQuotaErrors = 0;
@@ -77,46 +123,11 @@ async function dispatch(name, args = {}, ctx = null) {
               stalledSessions: br.counts.stalled || 0,
               quotaErrorSessions: brQuotaErrors,
             };
-          } catch (_) {}
+          } catch {}
         }
 
-        const quotaLimited = Boolean(s.quota && s.quota.isLimited);
-        if (quotaLimited) {
-          const rawWait = typeof s.quota.waitSeconds === 'number' ? s.quota.waitSeconds : null;
-          const wakeAfterSeconds = rawWait !== null ? Math.max(30, rawWait + 30) : 600;
-          const wakeAtMs = typeof s.quota.resetAtMs === 'number'
-            ? s.quota.resetAtMs + 30000
-            : Date.now() + wakeAfterSeconds * 1000;
-          s.wakeup = {
-            shouldSchedule: true,
-            reason: 'quota_limited',
-            wakeAfterSeconds,
-            wakeAtMs,
-            wakeAt: db.localTime(wakeAtMs),
-            exact: rawWait !== null,
-            instruction: rawWait !== null
-              ? `不要让用户手动唤醒：请立即给自己设一次性定时唤醒（${wakeAfterSeconds} 秒后，即重置时间 +30 秒缓冲）；醒来后先查 minimax_status 确认 quota.isLimited === false，再续跑任务（Bot 对话用 minimax_bot {action:"resume", target}；原生会话用 minimax_agent 对原 sessionId 续发指令）。`
-              : '已触达额度上限但未解析出重置时间：请给自己设 600 秒一次性定时唤醒复查 minimax_status，不要让用户手动唤醒。',
-          };
-        } else if (!cdpUp && brQuotaErrors > 0) {
-          const wakeAfterSeconds = 600;
-          const wakeAtMs = Date.now() + wakeAfterSeconds * 1000;
-          s.wakeup = {
-            shouldSchedule: true,
-            reason: 'cdp_offline_with_quota_errors',
-            wakeAfterSeconds,
-            wakeAtMs,
-            wakeAt: db.localTime(wakeAtMs),
-            exact: false,
-            instruction: '检测到近期额度受限会话但 CDP 离线，无法读取精确重置时间：请先运行 scripts/launch-with-debug.js 后重查 minimax_status 获取精确 waitSeconds，或先给自己设 600 秒一次性定时唤醒复查；不要让用户手动唤醒。',
-          };
-        } else if (cdpUp && s.quota && !s.quota.isLimited && brQuotaErrors > 0) {
-          s.wakeup = {
-            shouldSchedule: false,
-            reason: 'quota_available',
-            instruction: '当前额度已恢复可用，可直接续跑受限会话（Bot 对话用 minimax_bot {action:"resume", target}；原生会话用 minimax_agent 对原 sessionId 续发指令）。',
-          };
-        }
+        const wakeup = buildWakeup(cdpUp, s.quota, brQuotaErrors);
+        if (wakeup) s.wakeup = wakeup;
         return ok(s);
       }
 
@@ -133,20 +144,18 @@ async function dispatch(name, args = {}, ctx = null) {
             file: saved,
           });
         }
-        const r = await watch.tick({
+        return ok(await watch.tick({
           policy: args.policy,
           dryRun: args.dryRun === true,
           stalledMinutes: args.stalledMinutes,
           finishedMinutes: args.finishedMinutes,
           execute: (tool, toolArgs) => callTool(tool, toolArgs, ctx),
-        });
-        return ok(r);
+          parsePayload,
+        }));
       }
 
-      case 'minimax_events': {
-        const r = watch.readEvents(args.since, args.limit ?? 50);
-        return ok(r);
-      }
+      case 'minimax_events':
+        return ok(watch.readEvents(args.since, args.limit ?? 50));
 
       case 'minimax_tasks':
         return ok({ tasks: db.tasks(args.limit ?? 20, args.status ?? null) });
@@ -200,9 +209,7 @@ async function dispatch(name, args = {}, ctx = null) {
         const { botClient } = require('../gateway/bot');
         const { action, target } = args;
 
-        if (action === 'roster') {
-          return ok(botClient.getRoster());
-        }
+        if (action === 'roster') return ok(botClient.getRoster());
         if (action === 'open') return ok(await agent.control(() => botClient.open(args.sessionId, ctx)));
 
         if (action !== 'read' && !target?.trim()) return fail('Bot 写入需要明确的 target，请先用 roster 查看名称或 chatId');
@@ -218,14 +225,8 @@ async function dispatch(name, args = {}, ctx = null) {
           const res = await botClient.sendMessage(resolved.chatId, sendText, args.clientMessageId);
           return ok({ target: resolved, text: sendText, ...res });
         }
-        if (action === 'cancel') {
-          const res = await botClient.cancelTurn(resolved.chatId);
-          return ok({ target: resolved, action, ...res });
-        }
-        if (action === 'resume') {
-          const res = await botClient.resumePending(resolved.chatId);
-          return ok({ target: resolved, action, ...res });
-        }
+        if (action === 'cancel') return ok({ target: resolved, action, ...(await botClient.cancelTurn(resolved.chatId)) });
+        if (action === 'resume') return ok({ target: resolved, action, ...(await botClient.resumePending(resolved.chatId)) });
         if (action === 'answer') {
           if (!args.messageId || !args.answers) {
             return fail('action=answer 时 messageId 和 answers 均不能为空');
@@ -241,9 +242,9 @@ async function dispatch(name, args = {}, ctx = null) {
         if (args.action === 'list') return ok({ pending: db.pending() });
         if (!args.requestId?.trim()) return fail('answer 需要 requestId');
         const detail = db.questionnaireDetail(args.requestId);
-        if (!detail) return fail('找不到提问: ' + args.requestId);
+        if (!detail) return fail(`找不到提问: ${args.requestId}`);
         if (detail.status !== 'pending') {
-          if (!args.preview) return fail('提问状态为 ' + detail.status + '，无法提交');
+          if (!args.preview) return fail(`提问状态为 ${detail.status}，无法提交`);
           return ok({ preview: true, requestId: detail.requestId, status: detail.status, answered: detail.answered });
         }
 
@@ -281,7 +282,7 @@ async function dispatch(name, args = {}, ctx = null) {
           return ok({
             onScreenCount: onScreen.length,
             windows: onScreen,
-            hiddenOrOtherSpace: hidden.map((w) => ({ pid: w.pid, x: w.x, y: w.y, width: w.width, height: w.height, title: w.title })),
+            hiddenOrOtherSpace: hidden.map(({ pid, x, y, width, height, title }) => ({ pid, x, y, width, height, title })),
           });
         }
 
@@ -289,21 +290,19 @@ async function dispatch(name, args = {}, ctx = null) {
           const region = args.mode === 'region'
             ? { x: args.x, y: args.y, width: args.width, height: args.height }
             : null;
-          if (args.mode === 'region' && (!region || [region.x, region.y, region.width, region.height].some((v) => typeof v !== 'number'))) {
-            return fail('mode=region 需要同时提供 x/y/width/height');
+          if (args.mode === 'region' && (!region || [region.x, region.y, region.width, region.height].some((v) => typeof v !== 'number') || region.width <= 0 || region.height <= 0)) {
+            return fail('mode=region 需要同时提供合法的 x/y/width/height');
           }
 
           if (await cdp.isAvailable() && args.mode !== 'region') {
             try {
               const outDir = path.join(__dirname, '..', '..', 'scripts', 'screenshots');
               fs.mkdirSync(outDir, { recursive: true });
-              const safe = String(args.name || 'minimax').replace(/[^\w.-]+/g, '_').slice(0, 40) || 'minimax';
+              const safe = gui.safeShotName(args.name, 'minimax');
               const targetPath = path.join(outDir, `${safe}_${Date.now()}.png`);
               const res = await cdp.captureScreenshot(targetPath);
-              if (res && res.path) {
-                return ok({ path: res.path, bytes: res.bytes, via: 'cdp' });
-              }
-            } catch (_) {}
+              if (res?.path) return ok({ path: res.path, bytes: res.bytes, via: 'cdp' });
+            } catch {}
           }
           return ok(gui.screenshot(args.name || 'minimax', args.mode || 'screen', region));
         }
@@ -326,7 +325,7 @@ async function dispatch(name, args = {}, ctx = null) {
         return fail(`未知工具: ${name}`);
     }
   } catch (err) {
-    return fail(`${err && err.message ? err.message : String(err)}`);
+    return fail(errorMessage(err));
   }
 }
 
@@ -365,7 +364,7 @@ function normalizeArgs(name, args, legacyAction, callerName) {
     if (!Object.hasOwn(args, alias)) continue;
     const value = args[alias];
     if (typeof value !== 'string') {
-      errors.push(alias + ' 必须是字符串');
+      errors.push(`${alias} 必须是字符串`);
     } else if (args[canonical] === undefined) {
       args[canonical] = value;
     } else if (args[canonical] !== value) {
@@ -376,7 +375,7 @@ function normalizeArgs(name, args, legacyAction, callerName) {
   if (errors.length) return errors;
   if (legacyAction) {
     if (args.action !== undefined && args.action !== legacyAction) {
-      return ['该旧工具名只支持 action=' + legacyAction];
+      return [`该旧工具名只支持 action=${legacyAction}`];
     }
     args.action = legacyAction;
   }
@@ -404,8 +403,19 @@ function normalizeArgs(name, args, legacyAction, callerName) {
       break;
     case 'minimax_bot':
       if (args.action === 'resume_pending') args.action = 'resume';
-      args.action ??= args.text !== undefined ? 'send' : args.target !== undefined || callerName === 'minimax_bot_message' ? 'read' : 'roster';
-      if (args.action === 'answer' && args.answers && typeof args.answers === 'object' && !Array.isArray(args.answers)) {
+      if (callerName === 'minimax_bot_turn') {
+        if (!['cancel', 'resume', 'answer'].includes(args.action)) {
+          return ['minimax_bot_turn 需要指定 action 为 cancel、resume 或 answer'];
+        }
+      } else if (callerName === 'minimax_bot_message') {
+        args.action ??= args.text !== undefined ? 'send' : 'read';
+        if (!['read', 'send'].includes(args.action)) {
+          return ['minimax_bot_message 只支持 action 为 read 或 send'];
+        }
+      } else {
+        args.action ??= args.text !== undefined ? 'send' : args.target !== undefined ? 'read' : 'roster';
+      }
+      if (args.action === 'answer' && isPlainObject(args.answers)) {
         args.answers = Object.entries(args.answers).map(([stepId, value]) => ({
           stepId,
           selectedOptionIds: typeof value === 'string' ? [value] : value,
@@ -420,7 +430,7 @@ function normalizeArgs(name, args, legacyAction, callerName) {
       args.action ??= args.requestId !== undefined || args.selections !== undefined || args.preview === false ? 'answer' : 'list';
       if (Array.isArray(args.selections)) {
         args.selections = args.selections.map((selection) => {
-          if (!selection || typeof selection !== 'object' || Array.isArray(selection)) return selection;
+          if (!isPlainObject(selection)) return selection;
           const { selectedOptionIds, ...rest } = selection;
           if (rest.optionIds === undefined && selectedOptionIds !== undefined) rest.optionIds = selectedOptionIds;
           if (rest.selectedOther === true && rest.optionIds === undefined) rest.optionIds = [];
@@ -464,8 +474,8 @@ async function callTool(name, args = {}, ctx = null) {
   const legacy = Object.hasOwn(LEGACY_TOOLS, name) ? LEGACY_TOOLS[name] : null;
   if (legacy) [name] = legacy;
   const tool = TOOL_BY_NAME.get(name);
-  if (!tool) return fail('未知工具: ' + name);
-  if (args === null || typeof args !== 'object' || Array.isArray(args)) return fail('参数必须是对象');
+  if (!tool) return fail(`未知工具: ${name}`);
+  if (!isPlainObject(args)) return fail('参数必须是对象');
 
   args = { ...args };
   const normalizationErrors = normalizeArgs(name, args, legacy?.[1], callerName);
@@ -474,7 +484,7 @@ async function callTool(name, args = {}, ctx = null) {
     ? { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ...LEGACY_AGENT_FIELDS } }
     : tool.inputSchema;
   const validation = validateArgs({ inputSchema: schema }, args);
-  if (!validation.ok) return fail('参数不合法，未执行：\n- ' + validation.errors.join('\n- '));
+  if (!validation.ok) return fail(`参数不合法，未执行：\n- ${validation.errors.join('\n- ')}`);
   args = validation.args;
 
   const level = auditLevel(name, args);
@@ -499,8 +509,6 @@ async function callTool(name, args = {}, ctx = null) {
       error: result.isError ? payload?.error : undefined,
     });
     if (operationId && !recorded) {
-      // A driver may already have committed the action. Preserve its outcome
-      // and expose the audit failure without telling the caller to retry.
       return {
         ...result,
         content: [{ type: 'text', text: JSON.stringify({
@@ -516,12 +524,4 @@ function isKnownTool(name) {
   return TOOL_BY_NAME.has(name) || Object.hasOwn(LEGACY_TOOLS, name);
 }
 
-function parsePayload(result) {
-  try {
-    return JSON.parse(result.content[0].text);
-  } catch {
-    return null;
-  }
-}
-
-module.exports = { callTool, isKnownTool, READONLY, setTasksEnabled };
+module.exports = { callTool, isKnownTool, LEGACY_TOOLS, READONLY, setTasksEnabled, parsePayload, errorMessage };

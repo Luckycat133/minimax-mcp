@@ -36,10 +36,6 @@ function humanAge(mins) {
   return `${Math.floor(h / 24)} 天前`;
 }
 
-function oneLine(text, n = 90) {
-  return String(text || '').replace(/\s+/g, ' ').trim().slice(0, n);
-}
-
 /**
  * 扫最近一批会话，附带最后一条消息的角色/时间/摘要。
  * 一条 SQL 拿全，避免 N+1 查询（137 个会话逐个查会很慢）。
@@ -69,7 +65,7 @@ function recentTaskFailures(sinceMs, now) {
         failures: 0,
         lastMs: Number(r.ended_at_ms),
         kind: r.kind || '',
-        description: oneLine(r.description, 60),
+        description: db.compactText(r.description, 60),
         lastError: errorText(r.last_error),
       });
     }
@@ -77,7 +73,10 @@ function recentTaskFailures(sinceMs, now) {
   }
 
   return [...bySession.values()]
-    .map((x) => ({ ...x, minutesAgo: minutesAgo(x.lastMs, now), age: humanAge(minutesAgo(x.lastMs, now)) }))
+    .map((x) => {
+      const mins = minutesAgo(x.lastMs, now);
+      return { ...x, minutesAgo: mins, age: humanAge(mins) };
+    })
     .sort((a, b) => a.minutesAgo - b.minutesAgo)
     .slice(0, 10);
 }
@@ -88,17 +87,16 @@ function errorText(raw) {
   let val = raw;
   if (typeof val === 'string') {
     const trimmed = val.trim();
-    // sqlite3 的 json_extract 对对象会返回 JSON 字符串，得再解一层
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      try { val = JSON.parse(trimmed); } catch { return oneLine(trimmed, 140); }
+      val = db.safeParse(trimmed, trimmed);
     } else {
-      return oneLine(trimmed, 140);
+      return db.compactText(trimmed, 140);
     }
   }
   if (val && typeof val === 'object') {
-    return oneLine(val.message || val.error || val.reason || JSON.stringify(val), 140);
+    return db.compactText(val.message || val.error || val.reason || JSON.stringify(val), 140);
   }
-  return oneLine(String(val), 140);
+  return db.compactText(val, 140);
 }
 
 /**
@@ -106,27 +104,21 @@ function errorText(raw) {
  * opts: {stalledMinutes, activeMinutes, finishedMinutes, limit, now}
  */
 function brief(opts = {}) {
-  // 过滤掉 undefined：否则会覆盖掉默认值，最后拼出 limit NULL 这种 SQL
   const given = Object.fromEntries(
     Object.entries(opts).filter(([, v]) => v !== undefined && v !== null)
   );
   const cfg = { ...DEFAULTS, ...given };
   const now = cfg.now || Date.now();
   const sessions = scanSessions(cfg.limit);
-
-  // 待回答的提问按会话索引，后面挂到会话上
   const pending = db.pending();
-  const pendingBySession = new Map();
-  for (const q of pending) {
-    pendingBySession.set(q.sessionId, q);
-  }
+  const pendingBySession = new Map(pending.map((q) => [q.sessionId, q]));
 
   const items = [];
 
   for (const s of sessions) {
     const ageMin = minutesAgo(s.last_ms || s.updated_at_ms, now);
     const lastRole = s.last_role || null;
-    const title = s.title || oneLine(s.last_text, 40) || '(无标题)';
+    const title = s.title || db.compactText(s.last_text, 40) || '(无标题)';
     const base = {
       sessionId: s.session_id,
       title,
@@ -135,7 +127,7 @@ function brief(opts = {}) {
       lastRole,
       ageMinutes: ageMin,
       age: humanAge(ageMin),
-      lastText: oneLine(s.last_text, 120),
+      lastText: db.compactText(s.last_text, 120),
     };
 
     // 1) 等你决定
@@ -145,7 +137,7 @@ function brief(opts = {}) {
         ...base,
         priority: 1,
         kind: 'needs_decision',
-        why: `${q.agent || 'agent'} 在等你回答「${oneLine(q.question, 60)}」`,
+        why: `${q.agent || 'agent'} 在等你回答「${db.compactText(q.question, 60)}」`,
         next: '查看题目和拟答',
         requestId: q.requestId,
         suggestedCall: { tool: 'minimax_questionnaire', arguments: { requestId: q.requestId } },
@@ -168,12 +160,15 @@ function brief(opts = {}) {
 
     // 2) 出错
     if (s.status === 'error') {
-      const isQuota = (s.error_message || '').includes('2056') || (s.error_message || '').includes('Token Plan');
+      const errMsg = s.error_message || '';
+      const isQuota = errMsg.includes('2056') || errMsg.includes('Token Plan');
       items.push({
         ...base,
         priority: 2,
         kind: isQuota ? 'quota_error' : 'error',
-        why: isQuota ? `Token Plan 额度耗尽：${oneLine(s.error_message, 100)}` : `会话报错：${oneLine(s.error_message, 100) || '(没有错误信息)'}`,
+        why: isQuota
+          ? `Token Plan 额度耗尽：${db.compactText(errMsg, 100)}`
+          : `会话报错：${db.compactText(errMsg, 100) || '(没有错误信息)'}`,
         next: isQuota
           ? '查 minimax_status 读取 quota.waitSeconds / wakeup.wakeAfterSeconds 并给自己设一次性定时唤醒；恢复后 Bot 对话用 minimax_bot action:"resume"，原生会话对原 sessionId 续发指令'
           : '读末条消息看上下文',
@@ -224,10 +219,8 @@ function brief(opts = {}) {
         suggestedCall: { tool: 'minimax_session', arguments: { sessionId: s.session_id, limit: 2 } },
       });
     }
-    // 其余（安静的旧会话）不输出——这正是 brief 的意义
   }
 
-  // 任务失败单独列，因为它们不改变会话状态，容易被忽略
   const taskFailures = recentTaskFailures(now - cfg.finishedMinutes * 60000 * 6, now);
 
   items.sort((a, b) => a.priority - b.priority || (a.ageMinutes ?? 1e9) - (b.ageMinutes ?? 1e9));
@@ -264,7 +257,7 @@ function buildHeadline(counts, quiet, taskFailureCount) {
   if (counts.finished) parts.push(`${counts.finished} 个刚完成`);
   if (taskFailureCount) parts.push(`${taskFailureCount} 个会话有后台任务失败`);
   if (!parts.length) return `都很安静（${quiet} 个会话没有新动静）`;
-  return parts.join(' · ') + `；其余 ${quiet} 个没动静`;
+  return `${parts.join(' · ')}；其余 ${quiet} 个没动静`;
 }
 
 module.exports = { brief, scanSessions, humanAge, minutesAgo, DEFAULTS };

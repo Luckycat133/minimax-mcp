@@ -8,7 +8,9 @@
 
 'use strict';
 
-const http = require('http');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
 
 const DEFAULT_CDP_PORTS = [9223, 9222, 9224];
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -16,6 +18,7 @@ const DEFAULT_TIMEOUT_MS = 5000;
 // Shared by the renderer operations that need to verify their target before acting.
 const CONTROL_CONTEXT = `
   const visible = (el) => Boolean(el?.getClientRects().length && !el.closest('[aria-hidden="true"]'));
+  const enabled = (el) => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
   const taskHome = () => {
     const home = document.querySelector('[data-testid="mavis-home-content"]');
     return visible(home) ? home : null;
@@ -68,20 +71,22 @@ class MiniMaxCDPDriver {
     this._pendingRequests = 0;
   }
 
+  _clearIdleTimer() {
+    if (this._idleTimer) {
+      clearTimeout(this._idleTimer);
+      this._idleTimer = null;
+    }
+  }
+
   /**
    * Reset idle auto-disconnect timer.
    * Auto-closes WebSocket after 3.5s of inactivity so Node event loop can cleanly exit.
    */
   _resetIdleTimer() {
-    if (this._idleTimer) {
-      clearTimeout(this._idleTimer);
-      this._idleTimer = null;
-    }
+    this._clearIdleTimer();
     if (this._pendingRequests > 0) return;
-    this._idleTimer = setTimeout(() => {
-      this.close();
-    }, 3500);
-    if (this._idleTimer && typeof this._idleTimer.unref === 'function') {
+    this._idleTimer = setTimeout(() => this.close(), 3500);
+    if (typeof this._idleTimer.unref === 'function') {
       this._idleTimer.unref();
     }
   }
@@ -93,7 +98,7 @@ class MiniMaxCDPDriver {
     return new Promise((resolve) => {
       const req = http.get(`http://127.0.0.1:${port}/json/list`, { timeout: 1500 }, (res) => {
         let raw = '';
-        res.on('data', chunk => raw += chunk);
+        res.on('data', (chunk) => { raw += chunk; });
         res.on('end', () => {
           try {
             const list = JSON.parse(raw);
@@ -117,8 +122,7 @@ class MiniMaxCDPDriver {
    * Discover the Archon page target across candidate ports.
    */
   async discover() {
-    // Try preferred port first, then others
-    const candidatePorts = [this.port, ...this.ports.filter(p => p !== this.port)];
+    const candidatePorts = [this.port, ...this.ports.filter((p) => p !== this.port)];
     for (const port of candidatePorts) {
       const probe = await this.probePort(port);
       if (!probe.ok) continue;
@@ -191,10 +195,7 @@ class MiniMaxCDPDriver {
    * Send a CDP method and wait for response.
    */
   async send(method, params = {}) {
-    if (this._idleTimer) {
-      clearTimeout(this._idleTimer);
-      this._idleTimer = null;
-    }
+    this._clearIdleTimer();
     this._pendingRequests += 1;
     try {
       const ws = await this.connect();
@@ -250,11 +251,11 @@ class MiniMaxCDPDriver {
       returnByValue: true,
       awaitPromise: true,
     });
-    return res && res.result ? res.result.value : null;
+    return res?.result ? res.result.value : null;
   }
 
   async evaluateControl(body, args = {}) {
-    return this.evaluate(`((args) => { ${CONTROL_CONTEXT} ${body} })(${JSON.stringify(args)})`);
+    return this.evaluate(`(async (args) => { ${CONTROL_CONTEXT} ${body} })(${JSON.stringify(args)})`);
   }
 
   async controlContext(sessionId = null) {
@@ -314,12 +315,12 @@ class MiniMaxCDPDriver {
       const row = sessionRow(args.sessionId);
       if (!row && args.expand) {
         const toggle = document.querySelector('[data-testid="mavis-sidebar-expand"]');
-        if (visible(toggle) && !toggle.disabled) {
+        if (enabled(toggle)) {
           toggle.click();
           return { expanded: true };
         }
       }
-      if (!row || row.disabled) return { ok: false, error: '目标会话未出现在 MiniMax 侧栏。请在 MiniMax 打开该会话后重试' };
+      if (!enabled(row)) return { ok: false, error: '目标会话未出现在 MiniMax 侧栏。请在 MiniMax 打开该会话后重试' };
       row.click();
       return { ok: true, via: 'sidebar' };
     `, { sessionId, expand });
@@ -336,9 +337,7 @@ class MiniMaxCDPDriver {
     return this.evaluateControl(`
       if (!document.hasFocus()) return { ok: false, error: 'MiniMax 会话窗口没有焦点' };
       const selector = '[data-testid="mavis-new-task"], [data-testid="sidebar-shortcut-task.new"]';
-      const button = [...document.querySelectorAll(selector)].find((element) =>
-        visible(element) && !element.disabled && element.getAttribute('aria-disabled') !== 'true'
-      );
+      const button = [...document.querySelectorAll(selector)].find(enabled);
       if (button) {
         button.click();
         return { ok: true, via: 'new-task-button' };
@@ -360,7 +359,7 @@ class MiniMaxCDPDriver {
         return { ok: false, error: '会话或草稿已变化，已取消发送' };
       }
       const button = scope.querySelector('[data-testid="send-button"]');
-      if (!visible(button) || button.disabled || button.getAttribute('aria-disabled') === 'true') {
+      if (!enabled(button)) {
         return { ok: false, error: '目标会话的发送按钮不可用' };
       }
       button.click();
@@ -384,14 +383,13 @@ class MiniMaxCDPDriver {
   }
 
   async openMiniApp(pluginId, sessionId) {
-    return this.evaluate(`(async (args) => {
-      ${CONTROL_CONTEXT}
+    return this.evaluateControl(`
       if (!document.hasFocus()) return { success: false, code: 'window_not_focused' };
       const id = activeSession();
       if (!id || (args.sessionId && args.sessionId !== id)) return { success: false, code: 'session_not_active' };
       if (typeof window.miniAppAPI?.open !== 'function') return { success: false, code: 'unsupported' };
       return await window.miniAppAPI.open({ sessionId: id, pluginId: args.pluginId });
-    })(${JSON.stringify({ pluginId, sessionId })})`);
+    `, { pluginId, sessionId });
   }
 
   async answerQuestion(requestId, steps) {
@@ -490,8 +488,6 @@ class MiniMaxCDPDriver {
     const res = await this.send('Page.captureScreenshot', { format: 'png' });
     const buf = Buffer.from(res.data, 'base64');
     if (outputPath) {
-      const fs = require('fs');
-      const path = require('path');
       fs.mkdirSync(path.dirname(outputPath), { recursive: true });
       fs.writeFileSync(outputPath, buf);
       return { path: outputPath, bytes: buf.length };
@@ -516,7 +512,7 @@ class MiniMaxCDPDriver {
    * Get quota and reset-card status from the UI.
    */
   async getQuotaStatus() {
-    const script = `
+    return this.evaluate(`
       (() => {
         const banner = document.querySelector(".usage-limit-banner, [data-testid*='limit']");
         const resetBtn = document.querySelector(".reset-card-use-button");
@@ -524,26 +520,22 @@ class MiniMaxCDPDriver {
         const upgradeBtn = document.querySelector("[data-testid*='upgrade']");
         const text = banner ? banner.innerText.trim() : "";
         const mReset = text.match(/(?:将于|reset at)\\s*([^\\s,。]+(?:\\s*[\\d:]+)?)\\s*(?:重置|\\.)/i) || text.match(/将于\\s*([\\d:]+)\\s*重置/);
-        
-        // 尝试从 React Fiber 直接获取高精度的 resetAtMs 毫秒时间戳
+
         let fiberResetAtMs = null;
         if (banner) {
           const fiberKey = Object.keys(banner).find(k => k.startsWith('__reactFiber'));
           if (fiberKey && banner[fiberKey]) {
             let curr = banner[fiberKey];
-            let depth = 0;
-            while (curr && depth < 20) {
+            for (let depth = 0; curr && depth < 20; depth += 1) {
               if (curr.memoizedProps && typeof curr.memoizedProps.resetAtMs === 'number') {
                 fiberResetAtMs = curr.memoizedProps.resetAtMs;
                 break;
               }
               curr = curr.return;
-              depth++;
             }
           }
         }
 
-        // 若 Fiber 未直接命中，则尝试从文本时间转换精确时间戳
         let resetAtMs = fiberResetAtMs;
         const resetAtStr = mReset ? mReset[1] : null;
         if (!resetAtMs && resetAtStr) {
@@ -551,22 +543,14 @@ class MiniMaxCDPDriver {
             const mCnDate = resetAtStr.match(/^(\\d{1,2})月(\\d{1,2})日\\s*(\\d{1,2}):(\\d{2})$/);
             if (mCnDate) {
               const now = new Date();
-              const mo = Number(mCnDate[1]);
-              const da = Number(mCnDate[2]);
-              const h = Number(mCnDate[3]);
-              const m = Number(mCnDate[4]);
-              const target = new Date(now.getFullYear(), mo - 1, da, h, m, 0, 0);
-              if (target.getTime() < now.getTime() - 86400000) {
-                target.setFullYear(target.getFullYear() + 1); // 跨年重置
-              }
+              const target = new Date(now.getFullYear(), Number(mCnDate[1]) - 1, Number(mCnDate[2]), Number(mCnDate[3]), Number(mCnDate[4]), 0, 0);
+              if (target.getTime() < now.getTime() - 86400000) target.setFullYear(target.getFullYear() + 1);
               resetAtMs = target.getTime();
             } else if (/^\\d{1,2}:\\d{2}$/.test(resetAtStr)) {
               const now = new Date();
               const [h, m] = resetAtStr.split(':').map(Number);
               const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0, 0);
-              if (target.getTime() < now.getTime() - 60000) {
-                target.setDate(target.getDate() + 1); // 跨天重置
-              }
+              if (target.getTime() < now.getTime() - 60000) target.setDate(target.getDate() + 1);
               resetAtMs = target.getTime();
             } else {
               const parsed = Date.parse(resetAtStr);
@@ -575,7 +559,6 @@ class MiniMaxCDPDriver {
           } catch {}
         }
 
-        // 关键修复：精确区分"已达/已达到上限"(硬阻断)与"即将达到上限"(软提醒)
         const isHardLimited = Boolean(resetBtn) || /已达到?[^。\\n]{0,12}上限/.test(text) || /usage limit reached/i.test(text);
         const waitSeconds = resetAtMs ? Math.max(0, Math.ceil((resetAtMs - Date.now()) / 1000)) : null;
 
@@ -591,83 +574,74 @@ class MiniMaxCDPDriver {
           bannerSummary: text.replace(/\\s+/g, " ").slice(0, 100)
         };
       })()
-    `;
-    return await this.evaluate(script);
+    `);
+  }
+
+  async _evaluateCheckin(chunkPrefix, requestExpr, fallbackError, bodyScript) {
+    return this.evaluate(`
+      (async () => {
+        try {
+          let req = null;
+          window.webpackChunk_N_E.push([[${JSON.stringify(chunkPrefix)} + Date.now()], {}, (r) => { req = r; }]);
+          if (!req) return { ok: false, error: "webpack require not found" };
+          const axios = req("98304").ZP;
+          const res = await ${requestExpr};
+          const raw = res.data?.data;
+          if (!raw) return { ok: false, error: res.data?.base_resp?.status_msg || ${JSON.stringify(fallbackError)} };
+          ${bodyScript}
+        } catch (err) {
+          return { ok: false, error: err.message };
+        }
+      })()
+    `);
   }
 
   /**
    * 获取每日签到状态（周期、天数、今日是否可签、积分详情）
    */
   async getCheckinStatus() {
-    const script = `
-      (async () => {
-        try {
-          let req = null;
-          window.webpackChunk_N_E.push([["checkin_status_" + Date.now()], {}, (r) => { req = r; }]);
-          if (!req) return { ok: false, error: "webpack require not found" };
-          const axios = req("98304").ZP;
-          const res = await axios.get("/minimax-cloud/api/v1/signin/status", { showToast: false });
-          const raw = res.data?.data;
-          if (!raw) return { ok: false, error: res.data?.base_resp?.status_msg || "获取签到数据失败" };
-          const days = raw.days || [];
-          const today = days.find(d => d.is_today);
-          const claimable = today ? today.status === 2 : false;
-          const claimed = today ? today.status === 3 : false;
-          return {
-            ok: true,
-            scene: raw.scene,
-            today: today || null,
-            claimable,
-            claimed,
-            days,
-          };
-        } catch (err) {
-          return { ok: false, error: err.message };
-        }
-      })()
-    `;
-    return await this.evaluate(script);
+    return this._evaluateCheckin(
+      'checkin_status_',
+      'axios.get("/minimax-cloud/api/v1/signin/status", { showToast: false })',
+      '获取签到数据失败',
+      `const days = raw.days || [];
+       const today = days.find(d => d.is_today);
+       return {
+         ok: true,
+         scene: raw.scene,
+         today: today || null,
+         claimable: today ? today.status === 2 : false,
+         claimed: today ? today.status === 3 : false,
+         days,
+       };`
+    );
   }
 
   /**
    * 执行每日签到领取积分
    */
   async claimCheckin() {
-    const script = `
-      (async () => {
-        try {
-          let req = null;
-          window.webpackChunk_N_E.push([["checkin_claim_" + Date.now()], {}, (r) => { req = r; }]);
-          if (!req) return { ok: false, error: "webpack require not found" };
-          const axios = req("98304").ZP;
-          const res = await axios.post("/minimax-cloud/api/v1/signin/claim", {}, { showToast: false });
-          const raw = res.data?.data;
-          if (!raw) return { ok: false, error: res.data?.base_resp?.status_msg || "签到失败" };
-          return {
-            ok: true,
-            claimId: raw.claim_id,
-            claimResult: raw.claim_result,
-            dayNo: raw.day_no,
-            points: raw.points,
-            expireAtMs: raw.expire_at_ms,
-            panel: raw.panel,
-          };
-        } catch (err) {
-          return { ok: false, error: err.message };
-        }
-      })()
-    `;
-    return await this.evaluate(script);
+    return this._evaluateCheckin(
+      'checkin_claim_',
+      'axios.post("/minimax-cloud/api/v1/signin/claim", {}, { showToast: false })',
+      '签到失败',
+      `return {
+         ok: true,
+         claimId: raw.claim_id,
+         claimResult: raw.claim_result,
+         dayNo: raw.day_no,
+         points: raw.points,
+         expireAtMs: raw.expire_at_ms,
+         panel: raw.panel,
+       };`
+    );
   }
 
   /**
    * Disconnect WebSocket.
    */
   close() {
-    if (this._idleTimer) {
-      clearTimeout(this._idleTimer);
-      this._idleTimer = null;
-    }
+    this._clearIdleTimer();
     if (this._ws) {
       try { this._ws.close(); } catch {}
       this._ws = null;

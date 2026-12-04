@@ -9,18 +9,28 @@
  */
 
 const { execFileSync } = require('node:child_process');
-const { setTimeout: delay } = require('node:timers/promises');
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const DB_PATH = process.env.MINIMAX_DB_PATH || path.join(os.homedir(), '.minimax/v2/sqlite/runtime-state.sqlite');
 const SQLITE_BIN = process.env.MINIMAX_SQLITE_BIN || 'sqlite3';
 
 function dbExists() {
   try {
-    return require('node:fs').statSync(DB_PATH).isFile();
+    return fs.statSync(DB_PATH).isFile();
   } catch {
     return false;
+  }
+}
+
+function safeParse(text, fallback = null) {
+  if (typeof text !== 'string' || !text) return fallback;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return fallback;
   }
 }
 
@@ -52,7 +62,6 @@ function inlineParams(sql, params) {
   for (let pos = 0; pos < sql.length; pos += 1) {
     const ch = sql[pos];
     if (ch === "'") {
-      // SQL 里 '' 是转义的引号，要成对跳过
       if (inQuote && sql[pos + 1] === "'") {
         out += "''";
         pos += 1;
@@ -96,8 +105,15 @@ function query(sql, params = []) {
 }
 
 function one(sql, params = []) {
-  const rows = query(sql, params);
-  return rows[0] || null;
+  return query(sql, params)[0] || null;
+}
+
+function optionalCount(sql, params = []) {
+  try {
+    return Number(one(sql, params)?.n || 0);
+  } catch {
+    return 0;
+  }
 }
 
 const localTime = (ms) => {
@@ -107,24 +123,25 @@ const localTime = (ms) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 };
 
+const compactText = (text, maxLen = 0) => {
+  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return maxLen > 0 ? flat.slice(0, maxLen) : flat;
+};
+
 const clip = (s, n = 90) => {
-  const t = (s || '').replace(/\s+/g, ' ').trim();
+  const t = compactText(s);
   return t.length > n ? `${t.slice(0, n)}…` : t;
 };
 
 const extractFocusSnippet = (text, keyword, maxLen = 90) => {
-  if (!text) return '';
-  const str = String(text).replace(/\s+/g, ' ').trim();
-  if (str.length <= maxLen) return str;
+  const str = compactText(text);
+  if (!str || str.length <= maxLen) return str;
   const kw = String(keyword || '').trim().toLowerCase();
   const idx = kw ? str.toLowerCase().indexOf(kw) : 0;
-  if (idx === -1) return str.slice(0, maxLen) + '…';
-  const half = Math.floor(maxLen / 2);
-  const start = Math.max(0, idx - half);
+  if (idx === -1) return `${str.slice(0, maxLen)}…`;
+  const start = Math.max(0, idx - Math.floor(maxLen / 2));
   const end = Math.min(str.length, start + maxLen);
-  const prefix = start > 0 ? '…' : '';
-  const suffix = end < str.length ? '…' : '';
-  return prefix + str.slice(start, end).trim() + suffix;
+  return `${start > 0 ? '…' : ''}${str.slice(start, end).trim()}${end < str.length ? '…' : ''}`;
 };
 
 function status() {
@@ -135,21 +152,9 @@ function status() {
     'select count(distinct session_id) as sessions, count(*) as messages, ' +
     'max(created_at_ms) as lastActivityMs from local_runtime_message_rows'
   );
-  const running = one(
-    // 用 ended_at_ms 判"没结束"，不依赖 status 字符串——实测表里只有终态值，
-    // 万一以后加了别的中间态，按字符串匹配会悄悄变成 0。
-    'select count(*) as n from local_runtime_background_tasks where ended_at_ms is null' 
-  );
-  let pausedQueues = 0;
-  let queuedItems = 0;
-  try {
-    const pauseRow = one('select count(*) as n from local_runtime_queue_pauses');
-    pausedQueues = Number(pauseRow?.n || 0);
-  } catch {}
-  try {
-    const queuedRow = one("select count(*) as n from local_runtime_queue_items where status = 'queued'");
-    queuedItems = Number(queuedRow?.n || 0);
-  } catch {}
+  // 用 ended_at_ms 判"没结束"，不依赖 status 字符串——实测表里只有终态值，
+  // 万一以后加了别的中间态，按字符串匹配会悄悄变成 0。
+  const running = one('select count(*) as n from local_runtime_background_tasks where ended_at_ms is null');
   return {
     dbPath: DB_PATH,
     dbFound: true,
@@ -157,8 +162,8 @@ function status() {
     messages: Number(row?.messages || 0),
     lastActivity: localTime(row?.lastActivityMs),
     runningTasks: Number(running?.n || 0),
-    pausedQueues,
-    queuedItems,
+    pausedQueues: optionalCount('select count(*) as n from local_runtime_queue_pauses'),
+    queuedItems: optionalCount("select count(*) as n from local_runtime_queue_items where status = 'queued'"),
   };
 }
 
@@ -202,6 +207,12 @@ function recentSessionActivity(limit, includeQueue = false) {
   );
 }
 
+const escapeLike = (value) => value.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+function sessionNotFoundMessage(sessionArg) {
+  return `找不到会话或前缀不唯一: ${sessionArg}。请使用完整 sessionId`;
+}
+
 function resolveSession(arg) {
   if (arg === undefined || arg === null || arg === '') return null;
   const asString = String(arg).trim();
@@ -217,15 +228,21 @@ function resolveSession(arg) {
     [asString, asString]
   );
   if (exact) return exact.session_id;
+  const prefix = `${escapeLike(asString)}%`;
   const matches = query(
     "select session_id from local_runtime_sessions where session_id like ? escape '\\' " +
     "union select session_id from local_runtime_message_rows where session_id like ? escape '\\' limit 2",
-    [`${escapeLike(asString)}%`, `${escapeLike(asString)}%`]
+    [prefix, prefix]
   );
   return matches.length === 1 ? matches[0].session_id : null;
 }
 
-const escapeLike = (value) => value.replace(/[\\%_]/g, (c) => `\\${c}`);
+function requireSession(sessionId, { allowUndefined = false } = {}) {
+  if (sessionId === undefined && allowUndefined) return null;
+  const sid = resolveSession(sessionId);
+  if (!sid) throw new Error(sessionNotFoundMessage(sessionId));
+  return sid;
+}
 
 /**
  * 读一个会话的消息。默认取最后 limit 条（最新在最前返回时已 reverse 成时间顺序）。
@@ -233,7 +250,7 @@ const escapeLike = (value) => value.replace(/[\\%_]/g, (c) => `\\${c}`);
  */
 function readSession(sessionArg, limit = 30, includeThinking = false, before = null, maxChars = 0) {
   const sid = resolveSession(sessionArg);
-  if (!sid) return { error: `找不到会话或前缀不唯一: ${sessionArg}。请使用完整 sessionId` };
+  if (!sid) return { error: sessionNotFoundMessage(sessionArg) };
   return readSessionMessages(sid, limit, includeThinking, before, maxChars);
 }
 
@@ -255,11 +272,12 @@ function limitMessageText(message, field, maxChars) {
 }
 
 function readSessionMessages(sid, limit, includeThinking = false, before = null, maxChars = 0) {
+  const withThinking = includeThinking === true;
   const useBefore = Number.isFinite(Number(before)) && Number(before) > 0;
   const rows = query(
     "select id, role, created_at_ms, " +
     "json_extract(data_json,'$.msg_content') as content, " +
-    (includeThinking ? "json_extract(data_json,'$.thinking_content') as thinking, " : '') +
+    (withThinking ? "json_extract(data_json,'$.thinking_content') as thinking, " : '') +
     "json_extract(data_json,'$.tool_calls') as toolCalls " +
     "from local_runtime_message_rows where session_id=? " +
     (useBefore ? 'and id < ? ' : '') +
@@ -273,15 +291,13 @@ function readSessionMessages(sid, limit, includeThinking = false, before = null,
       id: Number(r.id),
       role: r.role,
       time: localTime(r.created_at_ms),
-      content: r.content || '',
+      content: typeof r.content === 'string' ? r.content : String(r.content ?? ''),
     };
-    if (r.toolCalls) {
-      try {
-        const calls = JSON.parse(r.toolCalls);
-        m.tools = calls.map((c) => c.tool_name).filter(Boolean);
-      } catch { /* 忽略解析失败 */ }
+    const calls = safeParse(r.toolCalls);
+    if (Array.isArray(calls)) {
+      m.tools = calls.map((c) => c?.tool_name).filter(Boolean);
     }
-    if (includeThinking && r.thinking) m.thinking = r.thinking;
+    if (withThinking && r.thinking) m.thinking = r.thinking;
     limitMessageText(m, 'content', maxChars);
     limitMessageText(m, 'thinking', maxChars);
     return m;
@@ -289,7 +305,6 @@ function readSessionMessages(sid, limit, includeThinking = false, before = null,
   return {
     sessionId: sid,
     returned: messages.length,
-    // 给调用方一个继续往前翻的锚点；没有更早的消息就是 null
     oldestId: messages.length ? messages[0].id : null,
     hasMore,
     messages,
@@ -312,9 +327,7 @@ function tailSessions(count = 3, perSession = 2, maxChars = 0) {
  */
 function search(queryText, limit = 20, includeTitles = true) {
   const q = String(queryText ?? '').trim();
-  // 空关键词会退化成 LIKE '%%'，把最近 20 条全捞出来冒充"搜索结果"——静默给错答案。
   if (!q) throw new Error('搜索关键词不能为空');
-  // LIKE 里 % 和 _ 是通配符，用户搜这两个字符时会被当成模式，得转义
   const pattern = `%${escapeLike(q)}%`;
 
   const hits = [];
@@ -366,11 +379,10 @@ function pending() {
     "from questionnaire_requests where status='pending' order by created_at desc limit 50"
   );
   return rows.map((r) => {
-    let question = '';
-    try {
-      const j = JSON.parse(r.request_json || '{}');
-      question = j.question || j.prompt || j.title || clip(JSON.stringify(j), 200);
-    } catch { /* 忽略 */ }
+    const j = safeParse(r.request_json);
+    const question = j && typeof j === 'object'
+      ? (j.question || j.prompt || j.title || clip(JSON.stringify(j), 200))
+      : '';
     return {
       requestId: r.request_id,
       sessionId: r.session_id,
@@ -382,22 +394,15 @@ function pending() {
 }
 
 function tasks(limit = 20, statusFilter = null) {
-  const rows = statusFilter
-    ? query(
-        "select task_id, owner_session_id, kind, status, " +
-        "datetime(created_at_ms/1000,'unixepoch','localtime') as createdAt, " +
-        "datetime(updated_at_ms/1000,'unixepoch','localtime') as updatedAt " +
-        "from local_runtime_background_tasks where status=? " +
-        "order by updated_at_ms desc limit ?",
-        [statusFilter, limit]
-      )
-    : query(
-        "select task_id, owner_session_id, kind, status, " +
-        "datetime(created_at_ms/1000,'unixepoch','localtime') as createdAt, " +
-        "datetime(updated_at_ms/1000,'unixepoch','localtime') as updatedAt " +
-        "from local_runtime_background_tasks order by updated_at_ms desc limit ?",
-        [limit]
-      );
+  const rows = query(
+    "select task_id, owner_session_id, kind, status, " +
+    "datetime(created_at_ms/1000,'unixepoch','localtime') as createdAt, " +
+    "datetime(updated_at_ms/1000,'unixepoch','localtime') as updatedAt " +
+    "from local_runtime_background_tasks " +
+    (statusFilter ? 'where status=? ' : '') +
+    'order by updated_at_ms desc limit ?',
+    statusFilter ? [statusFilter, limit] : [limit]
+  );
   return rows.map((r) => ({
     taskId: r.task_id,
     sessionId: r.owner_session_id,
@@ -496,7 +501,7 @@ function turnForMessage(sessionId, messageId) {
 function checkResult(sessionId, afterMessageId) {
   const turnStatus = afterMessageId > 0 && supportsTurnReceipts() ? `(
     select i.status from local_runtime_message_rows m
-    join local_runtime_turn_ingress i on m.session_id = i.session_id and m.turn_id = i.turn_id
+    join local_runtime_turn_ingress i on m.session_id = i.session_id and i.turn_id = i.turn_id
     where m.session_id = t.session_id and m.id = t.after_id and m.role = 'user'
   )` : 'null';
   // Keep the message and status reads in the same SQLite snapshot.
@@ -592,17 +597,15 @@ function questionnaireDetail(requestId) {
     [requestId]
   );
   if (!row) return null;
-  let parsed = {};
-  try {
-    parsed = JSON.parse(row.request_json || '{}');
-  } catch { /* 保持空 */ }
-  const steps = (parsed.steps || []).map((s) => ({
+  const raw = safeParse(row.request_json);
+  const parsed = raw && typeof raw === 'object' ? raw : {};
+  const steps = (Array.isArray(parsed.steps) ? parsed.steps : []).map((s) => ({
     stepId: s.id,
     question: s.question || '',
     selectionMode: s.selectionMode || 'single',
     required: s.required !== false,
     allowOther: s.allowOther === true,
-    options: (s.options || []).map((o) => ({
+    options: (Array.isArray(s.options) ? s.options : []).map((o) => ({
       optionId: o.id,
       label: o.label || '',
       description: o.description || '',
@@ -620,10 +623,6 @@ function questionnaireDetail(requestId) {
     steps,
     answered: row.reply_payload ? safeParse(row.reply_payload) : null,
   };
-}
-
-function safeParse(text) {
-  try { return JSON.parse(text); } catch { return null; }
 }
 
 /**
@@ -655,10 +654,11 @@ function maxMessageId() {
   return Number(row?.m || 0);
 }
 
+const normalizeMessageText = (value) => String(value ?? '').replace(/\r\n?/g, '\n').trim();
+
 /** 在本次提交的基线之后核对完整正文和目标会话。 */
 async function waitForUserMessage(afterId, message, { sessionId, newSession, tries = 16, intervalMs = 500 } = {}) {
-  const normalize = (value) => String(value ?? '').replace(/\r\n?/g, '\n').trim();
-  const needle = normalize(message);
+  const needle = normalizeMessageText(message);
   for (let i = 0; i < tries; i += 1) {
     const rows = query(
       "select id, session_id, json_extract(data_json,'$.msg_content') as content " +
@@ -669,7 +669,7 @@ async function waitForUserMessage(afterId, message, { sessionId, newSession, tri
       'order by id',
       [afterId, ...(sessionId ? [sessionId] : []), ...(newSession ? [afterId] : [])]
     );
-    const hits = rows.filter((row) => normalize(row.content) === needle);
+    const hits = rows.filter((row) => normalizeMessageText(row.content) === needle);
     if (hits.length === 1) {
       return { ok: true, messageId: Number(hits[0].id), sessionId: hits[0].session_id };
     }
@@ -682,6 +682,7 @@ async function waitForUserMessage(afterId, message, { sessionId, newSession, tri
 module.exports = {
   DB_PATH,
   dbExists,
+  safeParse,
   query,
   status,
   listSessions,
@@ -689,6 +690,7 @@ module.exports = {
   recentlyTouchedSessions,
   sessionMeta,
   resolveSession,
+  requireSession,
   readSession,
   tailSessions,
   search,
@@ -704,5 +706,6 @@ module.exports = {
   waitForResult,
   checkResult,
   localTime,
+  compactText,
   clip,
 };

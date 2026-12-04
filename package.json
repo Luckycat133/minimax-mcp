@@ -23,6 +23,7 @@
     "mcp-server.js",
     "src/**/*.js",
     "scripts/call.js",
+    "scripts/cdp-shot.js",
     "scripts/stdio-client.js",
     "scripts/doctor.js",
     "scripts/launch-with-debug.js",

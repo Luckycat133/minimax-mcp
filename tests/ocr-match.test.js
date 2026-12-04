@@ -1,24 +1,16 @@
 'use strict';
 /**
  * ocr-match.test.js — 文字匹配的纯逻辑测试（不截屏）。
- * 匹配规则错了会导致"点了错误的按钮"，比找不到更危险，所以单独立测试。
+ * 匹配规则错了会导致"点了错误的按钮"，比找不到更危险，所以独立测试。
  */
 
 const assert = require('node:assert');
 const path = require('node:path');
+const { createSuite } = require('./helpers/check-runner');
 
 const ROOT = path.join(__dirname, '..');
 const { match, norm, pickLeftmostColumn } = require(path.join(ROOT, 'src/gateway/ocr'));
-
-const results = [];
-function check(name, fn) {
-  try {
-    fn();
-    results.push({ name, pass: true });
-  } catch (err) {
-    results.push({ name, pass: false, detail: err.message });
-  }
-}
+const { check, run } = createSuite();
 
 const items = [
   { text: '提交', x: 100, y: 200, w: 40, h: 16, cx: 120, cy: 208, conf: 0.9 },
@@ -85,7 +77,6 @@ check('反查：查询里包含整条文本时也算弱命中', () => {
 });
 
 check('pickLeftmostColumn 在标题重复时选侧栏而不是顶栏', () => {
-  // 真实场景：同一个标题在顶栏 (x=772) 和侧栏 (x=556) 各出现一次
   const dup = [
     { text: 'vibe语音输入', x: 772.3, cy: 178.5, cx: 816 },
     { text: 'vibe语音输入', x: 556.6, cy: 499.4, cx: 602 },
@@ -107,9 +98,4 @@ check('pickLeftmostColumn 空输入返回 null', () => {
   assert.strictEqual(pickLeftmostColumn(null), null);
 });
 
-const failed = results.filter((r) => !r.pass);
-for (const r of results) {
-  console.log(`${r.pass ? '[OK]  ' : '[FAIL]'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
-}
-console.log(`\n${results.length - failed.length}/${results.length} 通过`);
-process.exit(failed.length ? 1 : 0);
+run();

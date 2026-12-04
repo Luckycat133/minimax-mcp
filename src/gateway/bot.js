@@ -1,16 +1,17 @@
 'use strict';
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { MiniMaxCDPDriver, cdp } = require('./cdp');
-const { requireFront } = require('./desktop');
+const { requireFront, requireCdp, checkStop, switchToSession } = require('./desktop');
 const db = require('./db');
 
-const BOT_STATE_PATH = path.join(os.homedir(), '.minimax/v2/plugin-data/liveboards/minimax-bot/state.json');
-const BOT_MESSAGES_DIR = path.join(os.homedir(), '.minimax/v2/plugin-data/liveboards/minimax-bot/messages');
+const BOT_DATA_DIR = path.join(os.homedir(), '.minimax/v2/plugin-data/liveboards/minimax-bot');
+const BOT_STATE_PATH = path.join(BOT_DATA_DIR, 'state.json');
+const BOT_MESSAGES_DIR = path.join(BOT_DATA_DIR, 'messages');
 
 const BOT_PLUGIN = 'minimax-bot';
 const BOT_PATHS = ['/bot', '/bot/'];
@@ -35,7 +36,7 @@ function chatPath(chatId, suffix) {
 }
 
 function serviceError(response) {
-  return new Error(`Bot Studio 返回 HTTP ${response.status}${response.data?.message ? '，' + response.data.message : ''}`);
+  return new Error(`Bot Studio 返回 HTTP ${response.status}${response.data?.message ? `，${response.data.message}` : ''}`);
 }
 
 function presentBotMessage(message) {
@@ -52,35 +53,20 @@ function presentBotMessage(message) {
   };
 }
 
-/**
- * 读取本地 Bot Studio 架构配置 state.json
- */
 function readBotStateOnDisk() {
-  if (!fs.existsSync(BOT_STATE_PATH)) {
-    return null;
-  }
   try {
-    const raw = fs.readFileSync(BOT_STATE_PATH, 'utf8');
-    return JSON.parse(raw);
-  } catch (err) {
+    const parsed = JSON.parse(fs.readFileSync(BOT_STATE_PATH, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
     return null;
   }
 }
 
-/**
- * 从磁盘读取指定会话的历史消息
- */
 function readMessagesFromDisk(chatId, limit = 20) {
-  if (!fs.existsSync(BOT_MESSAGES_DIR)) return [];
-  const fileName = `${chatId.replace(':', '_')}.json`;
-  const filePath = path.join(BOT_MESSAGES_DIR, fileName);
-  if (!fs.existsSync(filePath)) return [];
-
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const messages = JSON.parse(raw);
-    if (!Array.isArray(messages)) return [];
-    return messages.slice(-limit);
+    const filePath = path.join(BOT_MESSAGES_DIR, `${chatId.replace(':', '_')}.json`);
+    const messages = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return Array.isArray(messages) ? messages.slice(-limit) : [];
   } catch {
     return [];
   }
@@ -126,33 +112,24 @@ class MiniMaxBotClient {
   }
 
   async open(sessionId, ctx) {
-    if (ctx?.shouldStop?.()) throw new Error('客户端已取消打开 Bot Studio');
-    const sid = sessionId === undefined ? null : db.resolveSession(sessionId);
-    if (sessionId !== undefined && !sid) throw new Error('找不到会话或前缀不唯一，请使用完整 sessionId');
+    checkStop(ctx, '客户端已取消打开 Bot Studio');
+    const sid = db.requireSession(sessionId, { allowUndefined: true });
     const isReady = () => this._get('/api/state').then((state) => Array.isArray(state?.bots)).catch(() => false);
     if (await isReady()) return { opened: true, source: 'live', via: this.customBaseUrl ? 'gateway' : 'existing-tab' };
     if (this.customBaseUrl) throw new Error('已配置的 Bot Studio 网关未返回有效状态');
     requireFront();
-    if (!await cdp.isAvailable()) throw new Error('打开 Bot Studio 需要 MiniMax CDP 已连接');
+    await requireCdp('打开 Bot Studio 需要 MiniMax CDP 已连接');
 
     if (sid) {
-      if (ctx?.shouldStop?.()) throw new Error('客户端已取消打开 Bot Studio');
-      const selected = await cdp.switchSession(sid);
-      if (!selected?.ok) throw new Error(selected?.error || '未能打开目标会话');
-      for (let attempt = 0; attempt < 12; attempt += 1) {
-        const current = await cdp.controlContext(sid);
-        if (current?.windowFocused === false) throw new Error('MiniMax 窗口已失去前台焦点');
-        if (current?.activeSessionId === sid) break;
-        if (attempt === 11) throw new Error('MiniMax 未确认目标会话');
-        await delay(150);
-      }
+      checkStop(ctx, '客户端已取消打开 Bot Studio');
+      await switchToSession(sid, { requireComposer: false, switchError: '未能打开目标会话' });
     }
-    if (ctx?.shouldStop?.()) throw new Error('客户端已取消打开 Bot Studio');
+    checkStop(ctx, '客户端已取消打开 Bot Studio');
     requireFront();
     const result = await cdp.openMiniApp(BOT_PLUGIN, sid);
     if (result?.code === 'session_not_active') throw new Error('请指定现有原生会话的 sessionId 来打开 Bot Studio');
     if (!result?.success || result.tab?.surfaceKind !== 'miniapp' || result.tab?.miniApp?.pluginId !== BOT_PLUGIN) {
-      throw new Error(`MiniMax 未确认 Bot Studio 标签页${result?.code ? '，' + result.code : ''}`);
+      throw new Error(`MiniMax 未确认 Bot Studio 标签页${result?.code ? `，${result.code}` : ''}`);
     }
     const deadline = Date.now() + 4500;
     do {
@@ -182,23 +159,16 @@ class MiniMaxBotClient {
 
     const groupsRaw = state.groups || [];
     const botsRaw = state.bots || [];
+    const botById = new Map(botsRaw.map((b) => [b.id, b]));
     const sessions = state.sessions || {};
 
-    // 格式化群聊信息
     const groups = groupsRaw.map((g) => {
-      let pipeline = null;
-      if (g.notice && g.notice.includes('【流水线】')) {
-        const match = g.notice.match(/【流水线】\s*\n([^\n]+)/);
-        if (match) pipeline = match[1].trim();
-      }
-      const adminBot = botsRaw.find((b) => b.id === g.adminId);
+      const match = g.notice?.match(/【流水线】\s*\n([^\n]+)/);
+      const pipeline = match ? match[1].trim() : null;
+      const adminBot = botById.get(g.adminId);
       const members = (g.memberIds || []).map((mid) => {
-        const mb = botsRaw.find((b) => b.id === mid);
-        return {
-          id: mid,
-          name: mb ? mb.name : mid,
-          role: mb ? mb.role : '成员',
-        };
+        const mb = botById.get(mid);
+        return { id: mid, name: mb ? mb.name : mid, role: mb ? mb.role : '成员' };
       });
 
       return {
@@ -213,31 +183,18 @@ class MiniMaxBotClient {
       };
     });
 
-    // 格式化 Bot 成员信息
-    const defaultGroupId = groups[0] ? groups[0].id : null;
-    const bots = botsRaw.map((b) => {
-      // 提取引用的工具
-      const tools = [];
-      if (b.instructions && b.instructions.includes('davinci_resolve')) {
-        tools.push('davinci_resolve');
-      }
-
-      // 底层映射的 Native Agent SessionId
-      const directSessionId = sessions[`bot:${b.id}`]?.[b.id]?.sessionId || null;
-      const groupSessionId = defaultGroupId ? sessions[`group:${defaultGroupId}`]?.[b.id]?.sessionId || null : null;
-
-      return {
-        id: b.id,
-        chatId: `bot:${b.id}`,
-        name: b.name,
-        role: b.role || '专家',
-        effort: b.effort || 'default',
-        tools,
-        instructions: b.instructions ? b.instructions.slice(0, 200) + (b.instructions.length > 200 ? '...' : '') : '',
-        directSessionId,
-        groupSessionId,
-      };
-    });
+    const defaultGroupId = groups[0]?.id ?? null;
+    const bots = botsRaw.map((b) => ({
+      id: b.id,
+      chatId: `bot:${b.id}`,
+      name: b.name,
+      role: b.role || '专家',
+      effort: b.effort || 'default',
+      tools: b.instructions?.includes('davinci_resolve') ? ['davinci_resolve'] : [],
+      instructions: b.instructions ? `${b.instructions.slice(0, 200)}${b.instructions.length > 200 ? '...' : ''}` : '',
+      directSessionId: sessions[`bot:${b.id}`]?.[b.id]?.sessionId || null,
+      groupSessionId: defaultGroupId ? sessions[`group:${defaultGroupId}`]?.[b.id]?.sessionId || null : null,
+    }));
 
     return {
       groups,
@@ -261,7 +218,6 @@ class MiniMaxBotClient {
     const state = readBotStateOnDisk();
     const roster = this.getRoster(state);
     if (!target) {
-      // 默认第一个群聊
       if (roster.groups.length > 0) {
         return {
           type: 'group',
@@ -314,7 +270,6 @@ class MiniMaxBotClient {
       };
     }
 
-    // 4. 容错尝试模糊匹配
     const botNames = roster.bots.map((b) => b.name).join('、');
     const groupNames = roster.groups.map((g) => g.name).join('、');
     throw new Error(`找不到目标「${trimmed}」。可选群聊: [${groupNames}]；可选成员: [${botNames}]`);
@@ -340,13 +295,13 @@ class MiniMaxBotClient {
       source: 'disk',
       chatId,
       messages: readMessagesFromDisk(chatId, limit).map(presentBotMessage),
-      note: '实时历史暂不可用，已查询本地缓存。' + (reason || (response?.ok ? '实时服务返回了未知格式' : serviceError(response).message)),
+      note: `实时历史暂不可用，已查询本地缓存。${reason || (response?.ok ? '实时服务返回了未知格式' : serviceError(response).message)}`,
     };
   }
 
   async sendMessage(chatId, text, clientMessageId = randomUUID()) {
     const route = chatPath(chatId, 'messages');
-    const uncertain = (note) => ({ sent: null, verified: false, clientMessageId, note: note + '。请先读历史核对该 clientMessageId' });
+    const uncertain = (note) => ({ sent: null, verified: false, clientMessageId, note: `${note}。请先读历史核对该 clientMessageId` });
     let response;
     try {
       response = await this._request(route, 'POST', { text, clientMessageId });

@@ -7,6 +7,8 @@
  * 所以这里一律严格校验，错了就报清楚。
  */
 
+const { isPlainObject } = require('./validate');
+
 /** 把各种写法统一成 {stepId, optionIds, selectedOther, otherText} */
 function normalizeSelections(detail, raw) {
   const steps = detail.steps || [];
@@ -16,7 +18,7 @@ function normalizeSelections(detail, raw) {
   const errors = [];
 
   for (const item of raw || []) {
-    if (!item || typeof item !== 'object') {
+    if (!isPlainObject(item)) {
       errors.push('selections 里有一项不是对象');
       continue;
     }
@@ -63,10 +65,8 @@ function normalizeSelections(detail, raw) {
     out.push({ stepId, optionIds: ids, selectedOther, otherText });
   }
 
-  // 必填步骤必须有答案
   for (const s of steps) {
-    if (s.required === false) continue;
-    if (!seen.has(s.stepId)) {
+    if (s.required !== false && !seen.has(s.stepId)) {
       errors.push(`缺少必答步骤: ${s.stepId}`);
     }
   }

@@ -18,7 +18,13 @@ const MUST_CONTAIN = [
   'package/src/mcp/index.js',
   'package/src/gateway/db.js',
   'package/src/gateway/gui.js',
+  'package/src/gateway/ocr.js',
   'package/scripts/mac_gui.py',
+  'package/scripts/ocr.swift',
+  'package/scripts/cdp-shot.js',
+  'package/scripts/launch-with-debug.js',
+  'package/scripts/watch-tick.js',
+  'package/scripts/install-watch-agent.js',
   'package/scripts/call.js',
   'package/scripts/stdio-client.js',
   'package/scripts/doctor.js',
@@ -59,10 +65,13 @@ function buildTarball(workDir) {
   }
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  // files 里可能是 "src/**/*.js" 这种 glob，取第一段目录来判断
   const declared = new Set((pkg.files || []).map((f) => f.split('/')[0]));
   for (const need of ['mcp-server.js', 'src', 'scripts', 'skills', 'README.md']) {
     if (!declared.has(need)) problems.push(`package.json files 没覆盖 ${need}`);
+  }
+  const entryMode = fs.statSync(path.join(ROOT, pkg.bin[pkg.name])).mode & 0o777;
+  if ((entryMode & 0o111) === 0) {
+    problems.push(`CLI 入口 ${pkg.bin[pkg.name]} 缺少可执行权限位 (${entryMode.toString(8)})`);
   }
 
   const size = fs.statSync(tarballPath).size;
