@@ -70,6 +70,7 @@ function savePolicy(patch = {}) {
   const current = loadPolicy();
   const merged = { ...current, ...patch };
   if (patch.autoNudge) merged.autoNudge = { ...(current.autoNudge || {}), ...patch.autoNudge };
+  if (patch.autoResume) merged.autoResume = { ...(current.autoResume || {}), ...patch.autoResume };
   ensureDir();
   fs.writeFileSync(POLICY_FILE, `${JSON.stringify(merged, null, 2)}\n`);
   return merged;
@@ -89,6 +90,11 @@ function effectivePolicy(overrides = {}) {
       ...policyMod.DEFAULT_POLICY.autoNudge,
       ...(fromFile.autoNudge || {}),
       ...(given.autoNudge || {}),
+    },
+    autoResume: {
+      ...policyMod.DEFAULT_POLICY.autoResume,
+      ...(fromFile.autoResume || {}),
+      ...(given.autoResume || {}),
     },
   };
 }
@@ -510,6 +516,49 @@ async function tick(opts = {}) {
   }
 
 
+
+  // ---------- 6. 额度恢复断点自动续传 ----------
+  const runAutoResume = opts.autoResume === true || (opts.autoResume !== false && !opts.briefFn);
+  if (runAutoResume && actionBudget > 0 && policy.mode === 'act' && policy.autoResume?.enabled !== false) {
+    try {
+      const { autoResume } = require('./resume');
+      const runner = opts.autoResumeFn || autoResume;
+      const rResume = await runner({
+        dryRun,
+        limit: actionBudget,
+        policy,
+        idleSeconds: idle === null ? undefined : idle,
+        execute,
+      });
+      if (rResume && Array.isArray(rResume.results)) {
+        for (const item of rResume.results) {
+          if (item.skipped || item.waitingNative) continue;
+          if (!dryRun) actionBudget = Math.max(0, actionBudget - 1);
+          actions.push({
+            tool: item.tool || 'minimax_agent',
+            args: { sessionId: item.sessionId },
+            why: item.why || '额度恢复后自动断点续传',
+            ...(dryRun ? { planned: true } : { ok: Boolean(item.ok), verified: item.verified }),
+          });
+          emit({
+            key: `auto_resume:${item.sessionId}:${now}`,
+            at: new Date(now).toISOString(),
+            type: 'auto_resume',
+            sessionId: item.sessionId,
+            title: item.title || '',
+            detail: dryRun
+              ? `计划自动续传 (${item.type || 'native'})`
+              : item.ok
+                ? `已自动续传 (${item.type || 'native'})`
+                : `自动续传未确认: ${item.error || '未知原因'}`,
+          });
+          if (!dryRun && !item.ok) {
+            needsHuman.push({ sessionId: item.sessionId, title: item.title, reason: item.error || '自动续传失败' });
+          }
+        }
+      }
+    } catch { /* 自动续传异常不影响巡检保存 */ }
+  }
 
   // ---------- 保存状态 ----------
   const nextSessions = {};

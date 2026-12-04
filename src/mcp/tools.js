@@ -192,6 +192,17 @@ const INTERNAL_TOOLS = [
               },
               additionalProperties: false,
             },
+            autoResume: {
+              type: 'object',
+              properties: {
+                enabled: { type: 'boolean', default: true },
+                maxAgeHours: { type: 'integer', minimum: 0, default: 6 },
+                nativeGraceSeconds: { type: 'integer', minimum: 0, default: 45 },
+                cooldownMinutes: { type: 'integer', minimum: 0, default: 5 },
+                message: { type: 'string' },
+              },
+              additionalProperties: false,
+            },
             allowSessions: { type: 'array', items: { type: 'string' } },
           },
           additionalProperties: false,

@@ -170,6 +170,13 @@ const DEFAULT_POLICY = {
     message: '看起来这轮停住了。如果只是卡在等待，请继续；如果需要我做什么，直接说。',
     cooldownMinutes: 360,
   },
+  autoResume: {
+    enabled: true,
+    maxAgeHours: 6,
+    nativeGraceSeconds: 45,
+    cooldownMinutes: 5,
+    message: '额度已恢复，请从上次中断处继续完成任务。',
+  },
   allowSessions: null,
 };
 
@@ -248,11 +255,72 @@ function decideNudge(session, ctx = {}) {
   return { action: 'auto_nudge', risk, why: `会话卡住 + ${idleNote} + 没催过，可以自动催一次` };
 }
 
+/**
+ * 决定因 2056/队列暂停挂起的会话在额度恢复后要不要自动续传。
+ * 返回 { action: 'auto_resume' | 'wait_native' | 'skip', why }
+ */
+function decideResume(session, ctx = {}) {
+  const policy = { ...DEFAULT_POLICY, ...(ctx.policy || {}) };
+  const resumeCfg = { ...DEFAULT_POLICY.autoResume, ...(policy.autoResume || {}) };
+  const now = ctx.now ?? Date.now();
+
+  if (policy.mode !== 'act') {
+    return { action: 'skip', why: `策略是 ${policy.mode}，不自动续传` };
+  }
+  if (!resumeCfg.enabled) {
+    return { action: 'skip', why: '自动断点续传已关闭' };
+  }
+  if (policy.allowSessions && !policy.allowSessions.includes(session.sessionId)) {
+    return { action: 'skip', why: '这个会话不在允许范围内' };
+  }
+  if (session.isChildSession && !ctx.explicit) {
+    return { action: 'skip', why: '子代理会话不单独续传' };
+  }
+
+  const maxAgeHours = Number(resumeCfg.maxAgeHours ?? 6);
+  if (!ctx.explicit && maxAgeHours > 0 && session.updatedAtMs) {
+    const ageHours = (now - Number(session.updatedAtMs)) / 3600000;
+    if (ageHours > maxAgeHours) {
+      return { action: 'skip', why: `已中断 ${Math.round(ageHours)} 小时，超出自动续传窗口 (${maxAgeHours}h)` };
+    }
+  }
+
+  if (session.nativeAutoResume && !ctx.explicit) {
+    const graceMs = Math.max(0, Number(resumeCfg.nativeGraceSeconds ?? 45)) * 1000;
+    const readyAtMs = Number(session.nativeAutoResume.resumeAtMs || 0) + graceMs;
+    if (now < readyAtMs) {
+      const remainSec = Math.ceil((readyAtMs - now) / 1000);
+      return { action: 'wait_native', waitSeconds: remainSec, why: `等待客户端原生自动续传缓冲期（约 ${remainSec}s）` };
+    }
+  }
+
+  const risk = classifyOutgoing(resumeCfg.message);
+  if (!risk.autoSendable) {
+    return { action: 'skip', risk, why: '续传文案含高/中风险词，不自动发' };
+  }
+
+  const needsUiFocus = session.type !== 'bot' && !ctx.ignoreIdle;
+  if (needsUiFocus && (ctx.idleSeconds ?? 0) < policy.minIdleSeconds) {
+    return { action: 'skip', why: `人还在用机器（闲置 ${ctx.idleSeconds ?? 0}s），不抢焦点` };
+  }
+
+  if (!ctx.explicit && !session.hasNewActivity && ctx.lastResumeMinutes !== undefined && ctx.lastResumeMinutes < resumeCfg.cooldownMinutes) {
+    return { action: 'skip', why: `${ctx.lastResumeMinutes} 分钟前已尝试续传，冷却中` };
+  }
+
+  return {
+    action: 'auto_resume',
+    risk,
+    why: session.nativeAutoResume ? '客户端原生续传未拉起，执行兜底续传' : '额度已恢复，自动从断点续传',
+  };
+}
+
 module.exports = {
   classifyQuestion,
   classifyOutgoing,
   decideQuestion,
   decideNudge,
+  decideResume,
   withinCeiling,
   DEFAULT_POLICY,
   HIGH_RISK_PATTERNS,

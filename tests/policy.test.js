@@ -255,6 +255,58 @@ check('withinCeiling 边界', () => {
   assert.strictEqual(pol.withinCeiling('high', 'medium'), false);
 });
 
+// ---------- 自动断点续传 ----------
+
+check('自动续传：离开阈值后近期根会话可自动续传', () => {
+  const now = 1_700_000_000_000;
+  const d = pol.decideResume(
+    { sessionId: 'mvs_r1', type: 'native', updatedAtMs: now - 30 * 60000 },
+    { policy: { mode: 'act', minIdleSeconds: 180 }, idleSeconds: 300, now }
+  );
+  assert.strictEqual(d.action, 'auto_resume', d.why);
+});
+
+check('自动续传：子代理会话默认跳过', () => {
+  const d = pol.decideResume(
+    { sessionId: 'mvs_child', type: 'native', isChildSession: true },
+    { policy: { mode: 'act' }, idleSeconds: 9999 }
+  );
+  assert.strictEqual(d.action, 'skip');
+  assert.ok(/子代理/.test(d.why), d.why);
+});
+
+check('自动续传：超龄古早会话不复活', () => {
+  const now = 1_700_000_000_000;
+  const d = pol.decideResume(
+    { sessionId: 'mvs_old', type: 'native', updatedAtMs: now - 24 * 3600000 },
+    { policy: { mode: 'act', autoResume: { maxAgeHours: 6 } }, idleSeconds: 9999, now }
+  );
+  assert.strictEqual(d.action, 'skip');
+  assert.ok(/窗口/.test(d.why), d.why);
+});
+
+check('自动续传：原生 auto_resume 缓冲期内静默让行，过缓冲期后兜底', () => {
+  const resumeAtMs = 1_700_000_000_000;
+  const s = { sessionId: 'mvs_nat', type: 'native', nativeAutoResume: { resumeAtMs } };
+  const wait = pol.decideResume(s, { policy: { mode: 'act', autoResume: { nativeGraceSeconds: 45 } }, idleSeconds: 9999, now: resumeAtMs + 10_000 });
+  assert.strictEqual(wait.action, 'wait_native', wait.why);
+  const fallback = pol.decideResume(s, { policy: { mode: 'act', autoResume: { nativeGraceSeconds: 45 } }, idleSeconds: 9999, now: resumeAtMs + 50_000 });
+  assert.strictEqual(fallback.action, 'auto_resume', fallback.why);
+});
+
+check('自动续传：Bot 通道或 ignoreIdle 不受桌面空闲阈值阻挡', () => {
+  const dBot = pol.decideResume(
+    { sessionId: 'mvs_bot', type: 'bot' },
+    { policy: { mode: 'act', minIdleSeconds: 180 }, idleSeconds: 0 }
+  );
+  assert.strictEqual(dBot.action, 'auto_resume', dBot.why);
+  const dExplicit = pol.decideResume(
+    { sessionId: 'mvs_nat', type: 'native' },
+    { policy: { mode: 'act', minIdleSeconds: 180 }, idleSeconds: 0, ignoreIdle: true }
+  );
+  assert.strictEqual(dExplicit.action, 'auto_resume', dExplicit.why);
+});
+
 const failed = results.filter((r) => !r.pass);
 for (const r of results) {
   console.log(`${r.pass ? '[OK]  ' : '[FAIL]'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);

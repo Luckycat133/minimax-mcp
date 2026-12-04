@@ -186,7 +186,7 @@ function brief(opts = {}) {
         kind: isQuota ? 'quota_error' : 'error',
         why: isQuota ? `Token Plan 额度耗尽：${oneLine(s.error_message, 100)}` : `会话报错：${oneLine(s.error_message, 100) || '(没有错误信息)'}`,
         next: isQuota
-          ? '查 minimax_status 读取 quota.waitSeconds / wakeup.wakeAfterSeconds 并给自己设一次性定时唤醒；恢复后 Bot 对话用 minimax_bot action:"resume"，原生会话对原 sessionId 续发指令'
+          ? '已支持自动跨重置等待与断点续传（async-watcher / watch 守护）；无常驻监听时再按 minimax_status.wakeup.wakeAfterSeconds 处理'
           : '读末条消息看上下文',
         suggestedCall: isQuota
           ? { tool: 'minimax_status', arguments: {} }

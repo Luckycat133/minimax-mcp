@@ -94,9 +94,10 @@ async function dispatch(name, args = {}, ctx = null) {
             wakeAtMs,
             wakeAt: db.localTime(wakeAtMs),
             exact: rawWait !== null,
+            autoResumeActive: true,
             instruction: rawWait !== null
-              ? `不要让用户手动唤醒：请立即给自己设一次性定时唤醒（${wakeAfterSeconds} 秒后，即重置时间 +30 秒缓冲）；醒来后先查 minimax_status 确认 quota.isLimited === false，再续跑任务（Bot 对话用 minimax_bot {action:"resume", target}；原生会话用 minimax_agent 对原 sessionId 续发指令）。`
-              : '已触达额度上限但未解析出重置时间：请给自己设 600 秒一次性定时唤醒复查 minimax_status，不要让用户手动唤醒。',
+              ? `不要让用户手动唤醒或反复发“继续”：MiniMax 原生 auto_resume 与后台 watch/async-watcher 会在 ${wakeAfterSeconds}s 额度重置后全自动续跑。请后台挂接 scripts/async-watcher.js 等待任务完成回执；仅在无常驻 watcher 时才用 schedule 到点复查。`
+              : '已触达额度上限但未解析出重置时间：后台 watch/async-watcher 会持续检测恢复并自动续传，无常驻 watcher 时可设 600 秒一次性定时唤醒复查。',
           };
         } else if (!cdpUp && brQuotaErrors > 0) {
           const wakeAfterSeconds = 600;
@@ -108,13 +109,14 @@ async function dispatch(name, args = {}, ctx = null) {
             wakeAtMs,
             wakeAt: db.localTime(wakeAtMs),
             exact: false,
-            instruction: '检测到近期额度受限会话但 CDP 离线，无法读取精确重置时间：请先运行 scripts/launch-with-debug.js 后重查 minimax_status 获取精确 waitSeconds，或先给自己设 600 秒一次性定时唤醒复查；不要让用户手动唤醒。',
+            instruction: '检测到近期额度受限会话但 CDP 离线：请先运行 scripts/launch-with-debug.js 后交由 async-watcher / watch 守护等待重置并自动续传；无常驻 watcher 时可设 600 秒定时唤醒复查。',
           };
         } else if (cdpUp && s.quota && !s.quota.isLimited && brQuotaErrors > 0) {
           s.wakeup = {
             shouldSchedule: false,
             reason: 'quota_available',
-            instruction: '当前额度已恢复可用，可直接续跑受限会话（Bot 对话用 minimax_bot {action:"resume", target}；原生会话用 minimax_agent 对原 sessionId 续发指令）。',
+            autoResumeAvailable: true,
+            instruction: '当前额度已恢复可用，后台 watch 与 resume.autoResume 会自动识别近期受限根会话并续跑（也可用 async-watcher 监听直到完成）。',
           };
         }
         return ok(s);

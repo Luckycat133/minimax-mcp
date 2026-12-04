@@ -25,6 +25,7 @@
     "scripts/launch-with-debug.js",
     "scripts/mac_gui.py",
     "scripts/ocr.swift",
+    "scripts/async-watcher.js",
     "scripts/watch-tick.js",
     "scripts/install-watch-agent.js",
     "skills/**/*",

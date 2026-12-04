@@ -1,103 +1,243 @@
+#!/usr/bin/env node
 'use strict';
 
 /**
- * async-watcher.js — 异步事件监听器。
- * 
- * 解决 MCP 被动请求-响应机制无法主动推流的问题：
- * 作为后台守护或异步等待任务运行，轮询 MiniMax 本地运行时数据库。
- * 一旦检测到任务完成、新消息输出、提问挂起或状态报错，立即输出结构化事件并退出，
- * 触发宿主系统的 Reactive Wakeup（响应式唤醒），使 AI 能够主动向用户汇报。
+ * async-watcher.js — 任务级全自动异步监听器（支持跨 2056 限流等待与断点续传兜底）
+ *
+ * 目标：让上层 Agent 发完任务后只需后台挂接本监听器即可，期间即便触发 5 小时额度上限 (2056)，
+ * 也静默等到重置并确认续跑（原生 auto_resume 优先，未拉起时由 resume.js 自动兜底），
+ * 直到任务真正完成 (`idle`)、遇到需人工拍板的问卷 (`QUESTION_PENDING`) 或非限流真报错 (`TASK_ERROR`)
+ * 才输出单行 JSON 唤醒上层，而不是反复中断要求点“继续”。
+ *
+ * 用法：
+ *   node scripts/async-watcher.js [sessionId] [maxWaitSeconds] [--after <msgId>] [--no-auto-resume]
  */
 
-const db = require('../src/gateway/db');
+const defaultDb = require('../src/gateway/db');
+const { cdp: defaultCdp } = require('../src/gateway/cdp');
+const defaultResume = require('../src/gateway/resume');
+const { setTimeout: defaultDelay } = require('node:timers/promises');
 
-const targetSessionId = process.argv[2] || null;
-const maxWaitSeconds = Number(process.argv[3]) || 3600; // 默认最长守候 1 小时
+function parseArgs(argv) {
+  const opts = {
+    sessionId: null,
+    maxWaitSeconds: 28800, // 默认覆盖完整 5h 重置周期 + 缓冲 (8h)
+    afterMessageId: null,
+    autoResume: true,
+    nativeGraceSeconds: 45,
+    pollMs: 3000,
+    quotaPollMs: 20000,
+  };
+  const positional = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--after' && argv[i + 1] !== undefined) {
+      opts.afterMessageId = Number(argv[++i]);
+    } else if (a === '--max-wait' && argv[i + 1] !== undefined) {
+      opts.maxWaitSeconds = Number(argv[++i]);
+    } else if (a === '--no-auto-resume') {
+      opts.autoResume = false;
+    } else if (a === '--grace' && argv[i + 1] !== undefined) {
+      opts.nativeGraceSeconds = Number(argv[++i]);
+    } else if (!a.startsWith('-')) {
+      positional.push(a);
+    }
+  }
+  if (positional[0]) opts.sessionId = positional[0];
+  if (positional[1] !== undefined && !Number.isNaN(Number(positional[1]))) {
+    opts.maxWaitSeconds = Number(positional[1]);
+  }
+  return opts;
+}
 
-async function main() {
+function latestReplyFor(db, sessionId) {
+  const res = db.readSession(sessionId, 5, false, undefined, 2000);
+  if (!res || !Array.isArray(res.messages)) return null;
+  for (let i = res.messages.length - 1; i >= 0; i -= 1) {
+    const m = res.messages[i];
+    if (m.role === 'assistant' && String(m.content || '').trim()) return m;
+  }
+  return null;
+}
+
+async function watchTask(rawOpts = {}, deps = {}) {
+  const opts = {
+    maxWaitSeconds: 28800,
+    afterMessageId: null,
+    autoResume: true,
+    nativeGraceSeconds: 45,
+    pollMs: 3000,
+    quotaPollMs: 20000,
+    ...rawOpts,
+  };
+  const db = deps.db || defaultDb;
+  const cdp = deps.cdp || defaultCdp;
+  const resume = deps.resume || defaultResume;
+  const delay = deps.delay || defaultDelay;
+  const nowFn = deps.nowFn || (() => Date.now());
+
+  const resolvedSid = opts.sessionId
+    ? db.resolveSession(opts.sessionId)
+    : (db.recentlyTouchedSessions(1)[0] || db.listSessions(1)[0])?.sessionId;
+
+  if (!resolvedSid) {
+    throw new Error(opts.sessionId ? `找不到会话或前缀不唯一: ${opts.sessionId}` : '没有可监听的会话');
+  }
+
+  const initialMeta = db.sessionMeta(resolvedSid);
   const initialMaxId = db.maxMessageId();
-  const recent = targetSessionId 
-    ? { sessionId: targetSessionId, title: targetSessionId, status: db.sessionMeta(targetSessionId)?.status || 'idle' }
-    : (db.recentlyTouchedSessions(1)[0] || { status: 'idle' });
-  
-  const initialStatus = recent.status || 'idle';
-  const initialPendingCount = (db.pending() || []).length;
-  const startedAt = Date.now();
-  const deadline = startedAt + maxWaitSeconds * 1000;
+  const initialPendingCount = (db.pending() || []).filter((q) => !opts.sessionId || q.sessionId === resolvedSid).length;
+  const startedAt = nowFn();
+  const deadline = opts.maxWaitSeconds > 0 ? startedAt + opts.maxWaitSeconds * 1000 : Infinity;
 
-  let currentObservedStatus = initialStatus;
+  let currentAfterId = opts.afterMessageId;
+  let sawRunning = initialMeta?.status === 'started';
+  let sawQuotaPause = initialMeta?.status === 'error' && resume.isQuotaErrorText(initialMeta?.errorMessage);
+  let resumedCount = 0;
+  let lastResumeAttemptAt = 0;
 
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 2500));
+  while (nowFn() < deadline) {
+    // 1. 先检查目标会话是否已到达明确可返回的完成态
+    const meta = db.sessionMeta(resolvedSid);
+    const status = meta?.status || null;
+    const errorMsg = meta?.errorMessage || '';
 
-    // 1. 检查是否有新的提问挂起
-    const currentPending = db.pending() || [];
-    if (currentPending.length > initialPendingCount) {
+    // 待答问卷优先唤醒，避免阻塞等待
+    const currentPending = (db.pending() || []).filter((q) => !opts.sessionId || q.sessionId === resolvedSid);
+    if (currentPending.length > (sawRunning || sawQuotaPause ? 0 : initialPendingCount)) {
       const q = currentPending[0];
-      console.log(JSON.stringify({
+      return {
         event: 'QUESTION_PENDING',
         requestId: q.requestId,
         sessionId: q.sessionId,
         title: q.title,
-        message: 'MiniMax 出现待回答的人工问卷'
-      }));
-      process.exit(0);
+        resumedCount,
+        elapsedSeconds: Math.round((nowFn() - startedAt) / 1000),
+        message: 'MiniMax 出现待回答的人工问卷',
+      };
     }
 
-    // 2. 检查会话状态变化
-    const curRecent = targetSessionId
-      ? { sessionId: targetSessionId, title: targetSessionId, status: db.sessionMeta(targetSessionId)?.status || 'idle' }
-      : (db.recentlyTouchedSessions(1)[0] || { status: 'idle' });
-
-    if (!curRecent) continue;
-
-    // 跟踪状态转移
-    if (curRecent.status === 'started' && currentObservedStatus !== 'started') {
-      currentObservedStatus = 'started';
-    } else if (currentObservedStatus === 'started' && curRecent.status !== 'started') {
-      // 运行中的任务闭环了（变成 idle 或 error）
-      const msgs = db.readSession(curRecent.sessionId, 1);
-      const lastMsg = msgs.messages?.[0]?.content || '';
-      console.log(JSON.stringify({
-        event: 'TASK_FINISHED',
-        sessionId: curRecent.sessionId,
-        title: curRecent.title,
-        status: curRecent.status,
-        result: lastMsg.slice(0, 500),
-        message: `会话「${curRecent.title}」已运行完毕（状态: ${curRecent.status}）`
-      }));
-      process.exit(0);
-    }
-
-    // 3. 检查是否有新的 Assistant 消息落地
-    const curMaxId = db.maxMessageId();
-    if (curMaxId > initialMaxId) {
-      const msgs = db.readSession(curRecent.sessionId, 1);
-      const last = msgs.messages?.[0];
-      if (last && last.role === 'assistant' && curRecent.status === 'idle') {
-        console.log(JSON.stringify({
-          event: 'MESSAGE_RECEIVED',
-          sessionId: curRecent.sessionId,
-          title: curRecent.title,
-          status: curRecent.status,
-          messageId: last.id,
-          result: last.content.slice(0, 500),
-          message: `会话「${curRecent.title}」收到新回复`
-        }));
-        process.exit(0);
+    if (status === 'started') {
+      sawRunning = true;
+    } else if (status === 'aborted') {
+      return {
+        event: 'TASK_ABORTED',
+        sessionId: resolvedSid,
+        title: meta?.title || resolvedSid,
+        status,
+        resumedCount,
+        elapsedSeconds: Math.round((nowFn() - startedAt) / 1000),
+        message: `会话「${meta?.title || resolvedSid}」已中止`,
+      };
+    } else if (status === 'idle') {
+      if (currentAfterId !== null) {
+        const chk = db.checkResult(resolvedSid, currentAfterId);
+        if (chk.done) {
+          return {
+            event: 'TASK_FINISHED',
+            sessionId: resolvedSid,
+            title: meta?.title || resolvedSid,
+            status: 'idle',
+            lastAssistantMessageId: chk.best?.id ?? null,
+            result: String(chk.best?.text || '').slice(0, 800),
+            resumedCount,
+            elapsedSeconds: Math.round((nowFn() - startedAt) / 1000),
+            message: `会话「${meta?.title || resolvedSid}」已完成`,
+          };
+        }
+      } else {
+        const curMaxId = db.maxMessageId();
+        if (sawRunning || sawQuotaPause || curMaxId > initialMaxId) {
+          const last = latestReplyFor(db, resolvedSid);
+          return {
+            event: 'TASK_FINISHED',
+            sessionId: resolvedSid,
+            title: meta?.title || resolvedSid,
+            status: 'idle',
+            lastAssistantMessageId: last?.id ?? null,
+            result: String(last?.content || '').slice(0, 800),
+            resumedCount,
+            elapsedSeconds: Math.round((nowFn() - startedAt) / 1000),
+            message: `会话「${meta?.title || resolvedSid}」已完成`,
+          };
+        }
       }
+    } else if (status === 'error') {
+      if (!resume.isQuotaErrorText(errorMsg)) {
+        return {
+          event: 'TASK_ERROR',
+          sessionId: resolvedSid,
+          title: meta?.title || resolvedSid,
+          status,
+          error: errorMsg,
+          resumedCount,
+          elapsedSeconds: Math.round((nowFn() - startedAt) / 1000),
+          message: `会话报错：${errorMsg}`,
+        };
+      }
+
+      // 命中 2056 / Token Plan 限流：跨重置全自动静默等待并在需要时兜底续传
+      sawQuotaPause = true;
+      const now = nowFn();
+      const cdpUp = await cdp.isAvailable().catch(() => false);
+      const quota = cdpUp ? await cdp.getQuotaStatus().catch(() => null) : null;
+
+      if (quota && !quota.isLimited && opts.autoResume) {
+        const nativeMap = resume.loadNativeAutoResumeMap(db.query);
+        const nativeEntry = nativeMap.get(resolvedSid) || null;
+        const graceUntil = nativeEntry ? Number(nativeEntry.resumeAtMs || 0) + opts.nativeGraceSeconds * 1000 : 0;
+
+        if (now >= graceUntil && (now - lastResumeAttemptAt >= 60000)) {
+          lastResumeAttemptAt = now;
+          const r = await resume.autoResume({
+            sessionId: resolvedSid,
+            dryRun: false,
+            ignoreIdle: true,
+            explicit: true,
+            now,
+            cdpDriver: cdp,
+            quotaOverride: quota,
+            execute: deps.execute,
+            activateFn: deps.activateFn,
+            queryFn: db.query,
+          }).catch(() => null);
+          if (r && r.resumedCount > 0) {
+            resumedCount += r.resumedCount;
+            const sentMsgId = r.results?.[0]?.detail?.messageId;
+            if (sentMsgId) currentAfterId = sentMsgId;
+          }
+        }
+      }
+
+      const sleepMs = Math.min(opts.quotaPollMs, Math.max(200, deadline - nowFn()));
+      if (sleepMs > 0) await delay(sleepMs);
+      continue;
     }
+
+    const sleepMs = Math.min(opts.pollMs, Math.max(100, deadline - nowFn()));
+    if (sleepMs > 0) await delay(sleepMs);
   }
 
-  console.log(JSON.stringify({
+  return {
     event: 'TIMEOUT',
-    waitedSeconds: Math.round((Date.now() - startedAt) / 1000),
-    message: '等待超时，未检测到新事件'
-  }));
-  process.exit(0);
+    sessionId: resolvedSid,
+    resumedCount,
+    waitedSeconds: Math.round((nowFn() - startedAt) / 1000),
+    message: '等待超时，任务仍未结束',
+  };
 }
 
-main().catch((err) => {
-  console.error(JSON.stringify({ event: 'ERROR', error: String(err && err.message || err) }));
-  process.exit(1);
-});
+if (require.main === module) {
+  const opts = parseArgs(process.argv.slice(2));
+  watchTask(opts)
+    .then((ev) => {
+      console.log(JSON.stringify(ev));
+      process.exit(ev.event === 'TASK_ERROR' ? 1 : 0);
+    })
+    .catch((err) => {
+      console.error(JSON.stringify({ event: 'ERROR', error: String(err && err.message ? err.message : err) }));
+      process.exit(1);
+    });
+}
+
+module.exports = { parseArgs, watchTask };

@@ -215,10 +215,12 @@ function payload(res) {
       assert.ok(mid.autoNudge === undefined || typeof mid.autoNudge === 'object');
 
       // 只改 autoNudge 的一个子字段，别的子字段要保留
-      watch.savePolicy({ autoNudge: { cooldownMinutes: 30 } });
+      watch.savePolicy({ autoNudge: { cooldownMinutes: 30 }, autoResume: { cooldownMinutes: 10 } });
       const eff = watch.effectivePolicy();
       assert.strictEqual(eff.autoNudge.cooldownMinutes, 30);
       assert.ok(eff.autoNudge.message, '没改的子字段必须保留默认值');
+      assert.strictEqual(eff.autoResume.cooldownMinutes, 10);
+      assert.ok(eff.autoResume.message, 'autoResume 默认文案必须保留');
       assert.strictEqual(eff.minIdleSeconds, 45, '上次写的值要保留');
     } finally {
       // 还原
@@ -301,6 +303,87 @@ function payload(res) {
       execute: (tool, args) => { calls.push(tool); return { content: [{ type: 'text', text: '{}' }] }; },
     });
     assert.strictEqual(calls.length, 0, 'observe 模式不该执行任何动作');
+  });
+
+  await checkAsync('watch 额度恢复后自动触发断点续传并记录事件', async () => {
+    const watch = require(path.join(ROOT, 'src/gateway/watch'));
+    const sid = db.listSessions(1)[0]?.sessionId;
+    const calls = [];
+    const r = await watch.tick({
+      policy: { mode: 'act', maxActionsPerTick: 1, allowSessions: [sid] },
+      briefFn: () => ({
+        headline: '', counts: {}, scannedSessions: 1, quietSessions: 0, taskFailures: [], items: [],
+      }),
+      autoResume: true,
+      autoResumeFn: async ({ execute }) => {
+        const res = await execute('minimax_agent', { sessionId: sid, message: '继续', send: true, force: true });
+        return {
+          ok: true, quotaAvailable: true, resumedCount: 1,
+          results: [{ sessionId: sid, title: '测试续传', type: 'native', tool: 'minimax_agent', ok: true, verified: true, why: '额度恢复' }],
+          raw: res,
+        };
+      },
+      execute: (tool, args) => {
+        calls.push({ tool, args });
+        return { content: [{ type: 'text', text: JSON.stringify({ sent: true, verified: true, sessionId: sid }) }] };
+      },
+    });
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].tool, 'minimax_agent');
+    assert.ok(r.actions.some((a) => a.tool === 'minimax_agent' && a.ok === true));
+    assert.ok(r.events.some((e) => e.type === 'auto_resume'));
+  });
+
+  await checkAsync('async-watcher 遇到 2056 限流不早退，跨重置兜底续传直至 idle 完成才唤醒', async () => {
+    const { watchTask } = require(path.join(ROOT, 'scripts/async-watcher'));
+    const statuses = [
+      { status: 'started', title: '测试任务', errorMessage: '' },
+      { status: 'error', title: '测试任务', errorMessage: '已达到 Token Plan 用量上限 (2056)' },
+      { status: 'error', title: '测试任务', errorMessage: '已达到 Token Plan 用量上限 (2056)' },
+      { status: 'started', title: '测试任务', errorMessage: '' },
+      { status: 'idle', title: '测试任务', errorMessage: '' },
+    ];
+    let step = 0;
+    let now = 1_700_000_000_000;
+    let resumedCalled = 0;
+    const fakeDb = {
+      resolveSession: (id) => id,
+      sessionMeta: () => statuses[Math.min(step, statuses.length - 1)],
+      maxMessageId: () => (step >= 4 ? 105 : 100),
+      pending: () => [],
+      query: () => [],
+      checkResult: (_sid, afterId) => (
+        step >= 4
+          ? { status: 'idle', done: true, best: { id: 105, text: '最终完成了全部输出' } }
+          : { status: statuses[Math.min(step, statuses.length - 1)].status, done: false, best: null }
+      ),
+      readSession: () => ({ messages: [{ id: 105, role: 'assistant', content: '最终完成了全部输出' }] }),
+    };
+    const fakeCdp = {
+      isAvailable: async () => true,
+      getQuotaStatus: async () => ({ isLimited: step < 2 }), // 第 2 步之后额度重置恢复
+    };
+    const ev = await watchTask(
+      { sessionId: 'mvs_test_2056', afterMessageId: 90, pollMs: 1, quotaPollMs: 1, nativeGraceSeconds: 0 },
+      {
+        db: fakeDb,
+        cdp: fakeCdp,
+        resume: {
+          isQuotaErrorText: (m) => /2056/.test(m || ''),
+          loadNativeAutoResumeMap: () => new Map(),
+          autoResume: async ({ sessionId }) => {
+            resumedCalled += 1;
+            return { ok: true, resumedCount: 1, results: [{ sessionId, ok: true, detail: { messageId: 103 } }] };
+          },
+        },
+        nowFn: () => now,
+        delay: async () => { now += 61_000; step += 1; },
+      }
+    );
+    assert.strictEqual(ev.event, 'TASK_FINISHED');
+    assert.strictEqual(resumedCalled, 1, '额度重置后应自动触发一次续传');
+    assert.strictEqual(ev.lastAssistantMessageId, 105);
+    assert.ok(ev.result.includes('最终完成'));
   });
 
   const failed = results.filter((r) => !r.pass);
