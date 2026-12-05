@@ -575,20 +575,32 @@ class MiniMaxCDPDriver {
           } catch {}
         }
 
-        // 关键修复：精确区分"已达/已达到上限"(硬阻断)与"即将达到上限"(软提醒)
-        const isHardLimited = Boolean(resetBtn) || /已达到?[^。\\n]{0,12}上限/.test(text) || /usage limit reached/i.test(text);
+        // 关键修复：精确区分"已达/已达到上限"(硬阻断)与"即将达到上限"(软提醒)，并兜底读取状态栏 aria-label 百分比
+        const quotaEl = document.querySelector("[aria-label*='限额']");
+        const quotaAria = quotaEl ? (quotaEl.getAttribute("aria-label") || "") : "";
+        const m5h = quotaAria.match(/5\\s*小时限额\\s*剩余\\s*(\\d+(?:\\.\\d+)?)%/);
+        const mWk = quotaAria.match(/周限额\\s*剩余\\s*(\\d+(?:\\.\\d+)?)%/);
+        const fiveHourRemainingPct = m5h ? Number(m5h[1]) : null;
+        const weeklyRemainingPct = mWk ? Number(mWk[1]) : null;
+        const isAriaLimited = (fiveHourRemainingPct !== null && fiveHourRemainingPct <= 0) ||
+          (weeklyRemainingPct !== null && weeklyRemainingPct <= 0);
+
+        const isHardLimited = Boolean(resetBtn) || isAriaLimited || /已达到?[^。\\n]{0,12}上限/.test(text) || /usage limit reached/i.test(text);
         const waitSeconds = resetAtMs ? Math.max(0, Math.ceil((resetAtMs - Date.now()) / 1000)) : null;
 
         return {
           isLimited: isHardLimited,
           isApproachingLimit: Boolean(banner) && !isHardLimited,
+          fiveHourRemainingPct,
+          weeklyRemainingPct,
+          quotaAria: quotaAria || null,
           resetAt: resetAtStr,
           resetAtMs,
           waitSeconds,
           hasResetCard: Boolean(resetBtn && !resetBtn.disabled),
           canBuyCredits: Boolean(buyBtn),
           canUpgrade: Boolean(upgradeBtn),
-          bannerSummary: text.replace(/\\s+/g, " ").slice(0, 100)
+          bannerSummary: (text || quotaAria).replace(/\\s+/g, " ").slice(0, 100)
         };
       })()
     `;
