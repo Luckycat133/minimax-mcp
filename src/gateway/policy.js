@@ -175,6 +175,8 @@ const DEFAULT_POLICY = {
     maxAgeHours: 6,
     nativeGraceSeconds: 45,
     cooldownMinutes: 5,
+    allowChannels: false,
+    skipIfActiveRunning: true,
     message: '额度已恢复，请从上次中断处继续完成任务。',
   },
   allowSessions: null,
@@ -275,6 +277,12 @@ function decideResume(session, ctx = {}) {
   }
   if (session.isChildSession && !ctx.explicit) {
     return { action: 'skip', why: '子代理会话不单独续传' };
+  }
+  if (session.type === 'channel' && !resumeCfg.allowChannels && !ctx.explicit) {
+    return { action: 'skip', why: 'IM 渠道会话默认不通过桌面端自动续传（allowChannels=false）' };
+  }
+  if (!ctx.explicit && resumeCfg.skipIfActiveRunning && ctx.hasActiveRunning) {
+    return { action: 'skip', why: '已有其他会话正在运行，避免并发争抢额度' };
   }
 
   const maxAgeHours = Number(resumeCfg.maxAgeHours ?? 6);

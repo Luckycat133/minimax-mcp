@@ -232,6 +232,16 @@ async function autoResume(opts = {}) {
   let waitingCount = 0;
   let activated = false;
 
+  let hasActiveRunning = Boolean(opts.hasActiveRunning);
+  if (!explicit && opts.hasActiveRunning === undefined) {
+    try {
+      const runningRows = queryFn(
+        "select count(*) as n from local_runtime_sessions where archived = 0 and parent_session_id is null and status = 'started'"
+      );
+      hasActiveRunning = Number(runningRows?.[0]?.n || 0) > 0;
+    } catch { /* 兼容极简测试表 */ }
+  }
+
   const bot = botClient || require('./bot').botClient;
   const runTool = execute || require('../mcp/handler').callTool;
 
@@ -247,7 +257,7 @@ async function autoResume(opts = {}) {
 
     const decision = policyMod.decideResume(
       { ...s, hasNewActivity },
-      { policy, idleSeconds, ignoreIdle, explicit, lastResumeMinutes, now }
+      { policy, idleSeconds, ignoreIdle, explicit, hasActiveRunning, lastResumeMinutes, now }
     );
 
     if (decision.action === 'wait_native') {

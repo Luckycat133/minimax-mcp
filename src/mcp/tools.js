@@ -199,6 +199,8 @@ const INTERNAL_TOOLS = [
                 maxAgeHours: { type: 'integer', minimum: 0, default: 6 },
                 nativeGraceSeconds: { type: 'integer', minimum: 0, default: 45 },
                 cooldownMinutes: { type: 'integer', minimum: 0, default: 5 },
+                allowChannels: { type: 'boolean', default: false },
+                skipIfActiveRunning: { type: 'boolean', default: true },
                 message: { type: 'string' },
               },
               additionalProperties: false,

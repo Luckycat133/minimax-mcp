@@ -307,6 +307,22 @@ check('自动续传：Bot 通道或 ignoreIdle 不受桌面空闲阈值阻挡', 
   assert.strictEqual(dExplicit.action, 'auto_resume', dExplicit.why);
 });
 
+check('自动续传：IM 渠道会话与并发运行冲突默认保护跳过', () => {
+  const dChan = pol.decideResume(
+    { sessionId: 'mvs_ch', type: 'channel' },
+    { policy: { mode: 'act' }, idleSeconds: 9999 }
+  );
+  assert.strictEqual(dChan.action, 'skip');
+  assert.ok(/allowChannels=false/.test(dChan.why), dChan.why);
+
+  const dBusy = pol.decideResume(
+    { sessionId: 'mvs_nat', type: 'native' },
+    { policy: { mode: 'act' }, idleSeconds: 9999, hasActiveRunning: true }
+  );
+  assert.strictEqual(dBusy.action, 'skip');
+  assert.ok(/争抢额度/.test(dBusy.why), dBusy.why);
+});
+
 const failed = results.filter((r) => !r.pass);
 for (const r of results) {
   console.log(`${r.pass ? '[OK]  ' : '[FAIL]'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
