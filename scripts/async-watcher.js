@@ -14,6 +14,7 @@
  */
 
 const defaultDb = require('../src/gateway/db');
+const defaultGui = require('../src/gateway/gui');
 const { cdp: defaultCdp } = require('../src/gateway/cdp');
 const defaultResume = require('../src/gateway/resume');
 const { setTimeout: defaultDelay } = require('node:timers/promises');
@@ -25,6 +26,7 @@ function parseArgs(argv) {
     afterMessageId: null,
     autoResume: true,
     nativeGraceSeconds: 45,
+    offlineGraceSeconds: 60,
     pollMs: 3000,
     quotaPollMs: 20000,
   };
@@ -66,11 +68,13 @@ async function watchTask(rawOpts = {}, deps = {}) {
     afterMessageId: null,
     autoResume: true,
     nativeGraceSeconds: 45,
+    offlineGraceSeconds: 60,
     pollMs: 3000,
     quotaPollMs: 20000,
     ...rawOpts,
   };
   const db = deps.db || defaultDb;
+  const gui = deps.gui || defaultGui;
   const cdp = deps.cdp || defaultCdp;
   const resume = deps.resume || defaultResume;
   const delay = deps.delay || defaultDelay;
@@ -95,6 +99,7 @@ async function watchTask(rawOpts = {}, deps = {}) {
   let sawQuotaPause = initialMeta?.status === 'error' && resume.isQuotaErrorText(initialMeta?.errorMessage);
   let resumedCount = 0;
   let lastResumeAttemptAt = 0;
+  let offlineSince = null;
 
   while (nowFn() < deadline) {
     // 1. 先检查目标会话是否已到达明确可返回的完成态
@@ -183,6 +188,23 @@ async function watchTask(rawOpts = {}, deps = {}) {
       sawQuotaPause = true;
       const now = nowFn();
       const cdpUp = await cdp.isAvailable().catch(() => false);
+      const appPid = gui.minimaxPid ? gui.minimaxPid() : true;
+      if (!cdpUp && !appPid) {
+        if (offlineSince === null) offlineSince = now;
+        if (now - offlineSince >= opts.offlineGraceSeconds * 1000) {
+          return {
+            event: 'APP_OFFLINE',
+            sessionId: resolvedSid,
+            title: meta?.title || resolvedSid,
+            status,
+            resumedCount,
+            elapsedSeconds: Math.round((now - startedAt) / 1000),
+            message: 'MiniMax Code 客户端已退出或未运行，无法自动续传，请先启动客户端',
+          };
+        }
+      } else {
+        offlineSince = null;
+      }
       const quota = cdpUp ? await cdp.getQuotaStatus().catch(() => null) : null;
 
       if (quota && !quota.isLimited && opts.autoResume) {

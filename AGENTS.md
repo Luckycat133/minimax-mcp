@@ -29,7 +29,7 @@ npm run pack:mcpb    # 打 .mcpb bundle 并解包验证能 require
 - **SQLite 与截图坐标**：`sqlite3` CLI 不收绑定参数且占位符替换须避开单引号字面量；`screencapture -R` 按屏幕点计坐标（切勿重复乘 backing scale，换 Retina 机需复测）；`at` 坐标必须先校验非 NaN。
 - **OCR（macOS Vision）**：侧栏与顶栏会出现同名标题，必须用 `pickLeftmostColumn` 取最左列最上方；`prefix` 模式严禁兜底到 `contains`（点错按钮比找不到更危险）；Vision y 轴向上须用 `1 - bbox.maxY`；长锚点跨行由 `findByAnchor` 逐级缩短重试。
 - **问卷与打包**：`src/mcp/questionnaire.js` 同时兼容 `optionIds`/`selectedOptionIds`，未知 ID 必须显式报错不静默忽略；构建脚本拷 `.py` 必须用 shell `cp`（先 `mkdir -p`，宿主 `fs.copyFileSync` 会以 `CODEBUDDY_BROKER_DENY` 拒 `.py`）；`dist/` 保持在 `.gitignore` 且排除在 `npm pack` 外。
-- **launchd 安装**：沙箱下 `launchctl bootstrap` 可能报 `Input/output error`，安装脚本失败时必须保持旧任务原样，绝不能停旧装新失败。
+- **launchd 安装与自动化能力保留**：沙箱下 `launchctl bootstrap` 可能报 `Input/output error`，安装脚本失败时必须保持旧任务原样，绝不能停旧装新失败。重构或清理仓库时**严禁删除或静默失活** `scripts/auto-checkin.js`（每日自动签到）与 `scripts/async-watcher.js` / `scripts/watch-tick.js`（`com.minimax-mcp.watch` 全自动断点续传与完成回调）。
 
 ## 深入参考（按需读取，1 跳指针）
 

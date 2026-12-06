@@ -15,6 +15,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const db = require('./db');
+const gui = require('./gui');
+const audit = require('./audit');
 const { cdp } = require('./cdp');
 const policyMod = require('./policy');
 const { activateDesktop } = require('./desktop');
@@ -162,6 +164,60 @@ function scanQuotaSessions(opts = {}) {
 }
 
 /**
+ * 锁屏状态下（loginwindow 在前台、无人工桌面交互且 Chromium CDP 内核焦点就绪）
+ * 经由审计与 CDP 直接派发续传消息，绕开 macOS 锁屏对 `open -a` 窗口激活的阻断。
+ */
+async function sendWhileScreenLocked({ sessionId, message, cdpDriver, dbMod = db, guiMod = gui, auditMod = audit }) {
+  const activeApp = guiMod.activeApp?.()?.app;
+  if (activeApp !== 'loginwindow') return null;
+
+  const ctx = await cdpDriver.controlContext(sessionId).catch(() => null);
+  if (!ctx?.windowFocused) return null;
+
+  const started = Date.now();
+  const auditArgs = { sessionId, message, send: true, force: true, via: 'cdp-locked' };
+  const opId = auditMod.admit({ tool: 'minimax_agent', level: 'commit', args: auditArgs });
+  if (!opId) {
+    throw new Error('审计日志不可写，已阻止锁屏续传');
+  }
+
+  let ok = false;
+  let error = null;
+  let payload = null;
+  try {
+    const sw = await cdpDriver.switchSession(sessionId);
+    if (!sw?.ok) throw new Error(sw?.error || '切换会话失败');
+    await new Promise((r) => setTimeout(r, 200));
+    const typed = await cdpDriver.typeMessage(message, { sessionId });
+    if (!typed?.ok) throw new Error(typed?.error || '写入续传内容失败');
+    const before = dbMod.maxMessageId();
+    const sent = await cdpDriver.sendMessage(message, { sessionId });
+    if (sent?.ok === false) throw new Error(sent.error || '提交发送失败');
+    const hit = await dbMod.waitForUserMessage(before, message, { sessionId }).catch(() => ({ ok: false }));
+    ok = Boolean(hit?.ok);
+    payload = ok
+      ? { sent: true, verified: true, sessionId: hit.sessionId || sessionId, messageId: hit.messageId, via: 'cdp-locked' }
+      : { sent: null, verified: false, sessionId, afterMessageId: before, via: 'cdp-locked', note: '锁屏提交后未确认入库' };
+    if (!ok) error = payload.note;
+  } catch (err) {
+    error = err && err.message ? err.message : String(err);
+  } finally {
+    auditMod.record({
+      tool: 'minimax_agent',
+      level: 'commit',
+      args: auditArgs,
+      ms: Date.now() - started,
+      phase: 'outcome',
+      operationId: opId,
+      ok,
+      target: payload?.messageId ? { sessionId } : undefined,
+      error: error || undefined,
+    });
+  }
+  return { ok, verified: ok, detail: payload, error };
+}
+
+/**
  * 在额度恢复后按策略自动续传挂起会话。
  */
 async function autoResume(opts = {}) {
@@ -177,6 +233,9 @@ async function autoResume(opts = {}) {
     cdpDriver = cdp,
     execute = null,
     activateFn = activateDesktop,
+    guiMod = gui,
+    dbMod = db,
+    auditMod = audit,
     botClient = null,
     queryFn = db.query,
     history = loadHistory(),
@@ -310,21 +369,41 @@ async function autoResume(opts = {}) {
         verified = ok;
         detail = res;
       } else {
+        let lockedSent = null;
         if (!activated && typeof activateFn === 'function') {
-          await activateFn();
-          activated = true;
+          try {
+            await activateFn();
+            activated = true;
+          } catch (actErr) {
+            lockedSent = await sendWhileScreenLocked({
+              sessionId: s.sessionId,
+              message: resumeCfg.message,
+              cdpDriver,
+              dbMod,
+              guiMod,
+              auditMod,
+            });
+            if (!lockedSent) throw actErr;
+          }
         }
-        const toolRes = await runTool('minimax_agent', {
-          sessionId: s.sessionId,
-          message: resumeCfg.message,
-          send: true,
-          force: true,
-        });
-        const payload = parseToolPayload(toolRes);
-        ok = toolRes?.isError !== true && payload?.verified !== false;
-        verified = payload?.verified ?? ok;
-        detail = payload;
-        if (!ok) error = payload?.error || payload?.note || '续传消息未确认';
+        if (lockedSent) {
+          ok = lockedSent.ok;
+          verified = lockedSent.verified;
+          detail = lockedSent.detail;
+          error = lockedSent.error;
+        } else {
+          const toolRes = await runTool('minimax_agent', {
+            sessionId: s.sessionId,
+            message: resumeCfg.message,
+            send: true,
+            force: true,
+          });
+          const payload = parseToolPayload(toolRes);
+          ok = toolRes?.isError !== true && payload?.verified !== false;
+          verified = payload?.verified ?? ok;
+          detail = payload;
+          if (!ok) error = payload?.error || payload?.note || '续传消息未确认';
+        }
       }
 
       history.resumed[s.sessionId] = now;

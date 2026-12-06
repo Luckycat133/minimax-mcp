@@ -388,6 +388,64 @@ function payload(res) {
     assert.ok(ev.result.includes('最终完成'));
   });
 
+  await checkAsync('async-watcher 检测到客户端退出后不死等，返回 APP_OFFLINE', async () => {
+    const { watchTask } = require(path.join(ROOT, 'scripts/async-watcher'));
+    let now = 1_700_000_000_000;
+    const ev = await watchTask(
+      { sessionId: 'mvs_offline', quotaPollMs: 1, offlineGraceSeconds: 30 },
+      {
+        db: {
+          resolveSession: (id) => id,
+          sessionMeta: () => ({ status: 'error', title: '离线测试', errorMessage: '2056' }),
+          maxMessageId: () => 10,
+          pending: () => [],
+          query: () => [],
+        },
+        gui: { minimaxPid: () => null },
+        cdp: { isAvailable: async () => false },
+        resume: { isQuotaErrorText: () => true, loadNativeAutoResumeMap: () => new Map() },
+        nowFn: () => now,
+        delay: async () => { now += 20_000; },
+      }
+    );
+    assert.strictEqual(ev.event, 'APP_OFFLINE');
+  });
+
+  await checkAsync('autoResume 在锁屏 loginwindow 且 CDP 焦点就绪时可经审计兜底发送', async () => {
+    const resume = require(path.join(ROOT, 'src/gateway/resume'));
+    const calls = [];
+    const r = await resume.autoResume({
+      sessionId: 'mvs_locked',
+      ignoreIdle: true,
+      explicit: true,
+      quotaOverride: { isLimited: false },
+      queryFn: () => [{
+        session_id: 'mvs_locked', title: '锁屏续传', session_kind: 'conversation',
+        parent_session_id: null, status: 'error', error_message: '(2056)', updated_at_ms: Date.now(),
+      }],
+      activateFn: async () => { throw new Error('MiniMax 窗口未取得前台焦点'); },
+      guiMod: { activeApp: () => ({ app: 'loginwindow' }) },
+      cdpDriver: {
+        controlContext: async () => ({ windowFocused: true }),
+        switchSession: async (id) => { calls.push(['switch', id]); return { ok: true }; },
+        typeMessage: async (msg) => { calls.push(['type', msg]); return { ok: true }; },
+        sendMessage: async (msg) => { calls.push(['send', msg]); return { ok: true }; },
+      },
+      dbMod: {
+        maxMessageId: () => 50,
+        waitForUserMessage: async () => ({ ok: true, sessionId: 'mvs_locked', messageId: 51 }),
+      },
+      auditMod: {
+        admit: () => 'op_locked_1',
+        record: (entry) => { calls.push(['audit', entry.ok]); return true; },
+      },
+    });
+    assert.strictEqual(r.resumedCount, 1);
+    assert.strictEqual(r.results[0].ok, true);
+    assert.strictEqual(r.results[0].detail.via, 'cdp-locked');
+    assert.ok(calls.some((c) => c[0] === 'audit' && c[1] === true));
+  });
+
   const failed = results.filter((r) => !r.pass);
   for (const r of results) {
     console.log(`${r.pass ? '[OK]  ' : '[FAIL]'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
