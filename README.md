@@ -59,6 +59,10 @@ node scripts/launch-with-debug.js
 
 ## 调用与验证
 
+每日签到可用 `npm run checkin:prepare` 准备独立运行目录和 plist 候选。脚本及其本地依赖复制到 `~/.local/share/minimax-mcp/checkin-runtime/<内容hash>/`，带最小 CommonJS `package.json` 和来源 SHA-256，launchd 入口和工作目录均不再指向 Documents 仓库。该命令不加载或启停服务；只查看规划用 `node scripts/install-checkin-agent.js --dry-run`。
+
+明确需要安装新签到任务时运行 `npm run checkin:install`：仅对未加载的任务执行 bootstrap 并回读验证，已有任务保持原样，不自动停旧或清除 disabled 标记。沿用每日 00:05、09:00、两小时补查和 RunAtLoad 日程。网络 GET/POST 各有 10 秒超时；这只约束 JS 执行后的网络等待，不能修复 Node 执行前的 Documents 读取阻塞。准备配置、加载任务与实际签到成功是不同状态，成功以真实回执为准。
+
 先通过 `minimax_session` 获取已有会话的完整 `sessionId`。发送前可用 `minimax_agent` 的 `preview:true` 检查目标和守卫状态。默认 `send:false` 只填写草稿，实际发送需显式传 `send:true`。服务端从 SQLite 核对消息，确认后返回 `sent:true`、`verified:true` 和 `messageId`。将该消息 ID 作为 `afterMessageId` 查询本轮结果。若返回 `sent:null`，先读取目标会话确认。
 
 原生会话控制需要 CDP 已连接。用 `minimax_agent({action:"activate"})` 将窗口切到前台。停止时传 `sessionId`，可用发送回执的 `messageId` 作为 `afterMessageId` 锁定该轮。运行库确认后返回 `stopped:true`。问卷默认返回题目和推荐答案，提交前打开目标卡片并传 `preview:false` 和 `force:true`。

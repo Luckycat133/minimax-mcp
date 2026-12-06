@@ -31,6 +31,8 @@ const COPY = [
   'src',
   'scripts/launch-with-debug.js',
   'scripts/mac_gui.py',
+  'scripts/auto-checkin.js',
+  'scripts/install-checkin-agent.js',
   'skills',
 ];
 

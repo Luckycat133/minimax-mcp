@@ -28,13 +28,15 @@
     "scripts/async-watcher.js",
     "scripts/watch-tick.js",
     "scripts/install-watch-agent.js",
+    "scripts/auto-checkin.js",
+    "scripts/install-checkin-agent.js",
     "skills/**/*",
     "README.md"
   ],
   "scripts": {
     "start": "node mcp-server.js",
     "doctor": "node scripts/doctor.js",
-    "test": "node tests/contract.test.js && node tests/session-output.test.js && node tests/policy.test.js && node tests/questionnaire.test.js && node tests/ocr-match.test.js && node --test tests/quota.test.js && node tests/edge.test.js && npm run test:audit && node tests/smoke.test.js && node tests/control.test.js",
+    "test": "node tests/contract.test.js && node tests/session-output.test.js && node tests/policy.test.js && node tests/questionnaire.test.js && node tests/ocr-match.test.js && node --test tests/quota.test.js tests/checkin.test.js && node tests/edge.test.js && npm run test:audit && node tests/smoke.test.js && node tests/control.test.js",
     "test:mcp": "node tests/smoke.test.js && node tests/control.test.js",
     "pack:npm": "node scripts/build-npm-package.js",
     "pack:mcpb": "node scripts/build-mcpb.js",
@@ -42,6 +44,9 @@
     "test:logic": "node tests/policy.test.js && node tests/questionnaire.test.js && node tests/ocr-match.test.js",
     "watch": "node scripts/watch-tick.js",
     "watch:install": "node scripts/install-watch-agent.js",
+    "checkin:prepare": "node scripts/install-checkin-agent.js",
+    "checkin:install": "node scripts/install-checkin-agent.js --load",
+    "test:checkin": "node --test tests/checkin.test.js",
     "test:session-output": "node tests/session-output.test.js",
     "test:audit": "node --test tests/audit-r6.test.js tests/audit-admission.test.js"
   },

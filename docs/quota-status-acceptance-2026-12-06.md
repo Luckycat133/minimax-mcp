@@ -24,7 +24,7 @@
 | `node tests/control.test.js` | 隔离 CDP/SQLite/Bot HTTP fixture 通过，退出 0 |
 | `npm run doctor` | 6/6，退出 0 |
 | `quick_validate.py skills/minimax-mcp` | 通过，退出 0 |
-| `npm pack --dry-run --json` | 42 项，新 gateway 模块、监听器和 Skill 都在分发清单；未写归档 |
+| `npm pack --dry-run --json` | 补齐签到入口后为 44 项；gateway、监听器、签到和 Skill 都在清单；未写归档 |
 | CHANGELOG 日期/版本脚本 | 0.3.1/2026-12-06 为首个发布段落，所有日期倒序，package 与服务版本一致；历史已发布段落保留 |
 | 真实 MCP stdio `minimax_status({includeBrief:false})` | `isError:false`、服务版本 0.3.1、官方额度与原生计划计数返回成功 |
 
@@ -45,3 +45,13 @@
 独立复验关闭此前 P2：general 额度不再用于所有模型的统一兜底门槛。明确的覆盖局限是，新 M Plan 会员字段组合目前只有 fixture 验证，没有真实 M Plan 账号实测；当前真实旧 Plus 账号在模型/旧计划适用性证据不足时，额外 watch 的兜底发送将保持 unknown、不发送。显式参数仍存在不等于旧账号全自动兜底已被真实验证。客户端原生恢复没有被修改或停用。
 
 窗口适用性依据在本日重新核对的 [M Plan 官方用量说明](https://platform.minimax.cn/docs/m-plan/usage-rules) 与 [Token Plan 老用户安排](https://platform.minimax.cn/docs/m-plan/token-plan-notice)。后者保留旧权益，不能用新档位规则替代旧 Plus 的未知细节。当前已有代码的原 Unreleased 记录已并入 0.3.1，包含本次包实际承载的合法改动；0.3.0 及更早发布段落未改。
+
+## 签到安装耐久性追加检查
+
+只读检查确认生产 LaunchAgent 当前指向 `~/.local/share/minimax-mcp/checkin-runtime/scripts/auto-checkin.js`，沿用此前临时恢复副本；仓库原来没有签到 installer，npm/MCPB 也未分发该脚本。原 headless GET/POST 没有请求 deadline。生产副本 SHA-256 为 `6404767f691a904ba6e6e4ff3fa3152914b7c1a3a06e223633d05ea650fd99b8`，与本次修改后的源文件不同：本轮没有部署或改写该副本。
+
+补充 `scripts/install-checkin-agent.js`：默认只生成 `~/.local/share/minimax-mcp/checkin-runtime/<内容hash>/` 的独立包和 plist 候选；含签到脚本、CDP、当前本地 quota 依赖、最小 CommonJS package 与来源文件 hash。入口和 WorkingDirectory 指向独立包；不依赖 Documents 源目录在后台可读。默认不写 LaunchAgents，也不加载任务。只有显式 `--load` 才对不存在的任务 bootstrap 并回读；已加载任务直接拒绝替换，不 bootout、不清除 disabled 标记，失败恢复原 plist。若 bootstrap 返回成功而验证读取失败，状态未知，应先检查，不声称任务未加载。
+
+`auto-checkin.js` 中 GET 与 POST 各使用独立的 10 秒 AbortSignal deadline，覆盖响应体读取；保留已签免领、只查状态不领取及 CDP 备用通道。网络 deadline 只在 JS 开始执行后生效，不能修复 Node 执行前的 Documents 父 package.json 读取阻塞；后者由独立运行目录解决。
+
+验收：`npm run test:checkin` 6/6、契约 20/20、`git diff --check` 均退出 0；独立复核同样通过，无新增 P2 及以上问题。测试仅使用临时 HOME、localhost HTTP 和 mocked launchctl：真实本地 HTTP 证明 GET/POST/body 卡住会超时；删除模拟 Documents 源目录后仍可加载独立包；已加载和 bootstrap 失败分支保留旧定义。npm dry-run 44 项包含两个签到入口及其本地依赖。未真实安装或重载 launchd、未真实签到、未发模型请求、未更改当前 mmx/服务或运行库。
