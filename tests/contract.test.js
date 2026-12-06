@@ -98,6 +98,11 @@ check('协议版本列表包含 2024-11-05', () => {
   assert.ok(PROTOCOL_VERSIONS.includes('2024-11-05'));
 });
 
+check('服务端版本与 npm 包版本一致', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.strictEqual(SERVER_INFO.version, pkg.version);
+});
+
 check('SKILL.md 提到每个工具名', () => {
   const skill = fs.readFileSync(path.join(ROOT, 'skills/minimax-mcp/SKILL.md'), 'utf8');
   const missing = TOOL_NAMES.filter((n) => !skill.includes(n));

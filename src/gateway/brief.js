@@ -184,9 +184,9 @@ function brief(opts = {}) {
         ...base,
         priority: 2,
         kind: isQuota ? 'quota_error' : 'error',
-        why: isQuota ? `Token Plan 额度耗尽：${oneLine(s.error_message, 100)}` : `会话报错：${oneLine(s.error_message, 100) || '(没有错误信息)'}`,
+        why: isQuota ? `请求受额度限制：${oneLine(s.error_message, 100)}` : `会话报错：${oneLine(s.error_message, 100) || '(没有错误信息)'}`,
         next: isQuota
-          ? '已支持自动跨重置等待与断点续传（async-watcher / watch 守护）；无常驻监听时再按 minimax_status.wakeup.wakeAfterSeconds 处理'
+          ? '请求曾受额度限制；用 minimax_status 区分五小时、周额度与未知状态。先查原任务及既有恢复计划，尊重用户暂停，不重复派发或另建定时器。'
           : '读末条消息看上下文',
         suggestedCall: isQuota
           ? { tool: 'minimax_status', arguments: {} }

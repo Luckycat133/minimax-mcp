@@ -6,21 +6,28 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-06
+
 ### Added
 
 - 恢复只读 SQLite 的全自动断点续传引擎（`src/gateway/resume.js`、`policy.decideResume`）并重新接入 `watch.tick` 后台守护：严格过滤子代理与超龄历史会话，优先尊重客户端原生 `local_runtime_v2_session_auto_resume`（默认等待重置后 `45s` 缓冲），仅在原生未拉起时经由真实 `minimax_agent` / `minimax_bot` 与审计链路自动续传。
-- 升级 `scripts/async-watcher.js` 为全自动任务完成监听器：遇到 `2056` / Token Plan 限流时不再报错早退，自动静默跨重置等待并按需触发断点续传兜底，直至会话真正进入 `idle`（或出现问卷/非限流真报错）才唤醒上层。
+- 升级 `scripts/async-watcher.js` 为可选完成监听器：遇到 `2056` / Token Plan 限流时可静默等待原生恢复，默认只观察，显式启用后才根据会话适用额度触发兜底，直至完成、问卷或非限流错误返回回调。
 - 写操作前增加同步脱敏审计准入机制：本地审计目录不可用时阻断执行并返回 `AUDIT_UNAVAILABLE` 与 `executed:false`；新增 `npm run test:audit` 与 `npm run test:mcp` 隔离回归测试及 R6 验收记录（[docs/audit-r6-acceptance-2026-11-15.md](docs/audit-r6-acceptance-2026-11-15.md)）。
 - 拆分 `src/gateway/agent.js`、`src/gateway/desktop.js`、`src/gateway/questions.js` 模块并移除遗留的 `cua.js`。
 
 ### Changed
 
-- 升级 `minimax_watch` 策略 schema 与 `minimax_status.wakeup` / `brief.quota_error` / `SKILL.md` 指引至基于 `async-watcher` 与后台 `watch` 的无感全自动完成回调流程。
+- 保留 `minimax_watch` 策略 schema 与可选后台恢复能力；`minimax_status.wakeup` / `brief.quota_error` / `SKILL.md` 不再引导重复派工或额外定时观察。
 
 - 会话历史读取与采样默认按 4000 个 Unicode 字符截断，返回 `contentTruncated`/`thinkingTruncated` 与原文长度，支持通过 `maxChars: 0` 按单条取回全文。
 - 审计日志收紧为元数据白名单（不落盘正文、查询词、凭据或问卷内容）并限制目录与日志权限。
 
 ### Fixed
+
+- 额度查询优先使用当前本地账号的官方只读接口，明确区分五小时、周额度与未知状态；修正没有 UI 限额横幅便报告额度恢复的误判。接口容量占位值不再作为绝对额度依据。
+- 自动恢复兜底仅在该会话适用额度已确认可用时发送；可选任务监听器默认只观察，显式 `--auto-resume` 才启用兜底发送。保留原生恢复与既有可选守护能力，不启停用户的任务或服务。
+- `minimax_status` 不再无条件宣称自动恢复已开启或指示创建额外定时任务；报告只读原生计划条数，Skill 明确派工后的自主执行、一次派发和用户暂停边界。
+- 账户 general 额度与会话适用窗口分离；只有明确的模型和 M Plan 官方套餐事实才采用相应窗口，旧 Plus/缺失事实保持 unknown，避免将五小时限制误用于 M4。
 
 - 将 `.agents/skills/minimax-mcp` 从残缺副本修复为指向 `../../skills/minimax-mcp` 的符号链接，确保 `references/mcp-surface.md` 等配套资产可正常解析。
 

@@ -10,7 +10,7 @@ const CONTRACT_VERSION = 1;
 const SERVER_INFO = {
   name: 'minimax-mcp',
   title: 'MiniMax Code MCP',
-  version: '0.1.0',
+  version: '0.3.1',
   contractVersion: CONTRACT_VERSION,
 };
 

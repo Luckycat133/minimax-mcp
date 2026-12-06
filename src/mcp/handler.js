@@ -56,13 +56,10 @@ async function dispatch(name, args = {}, ctx = null) {
           online: cdpUp,
           port: cdp.port,
         };
-        if (cdpUp) {
-          try {
-            s.quota = await cdp.getQuotaStatus();
-          } catch (_) {}
-        } else if (s.app.running) {
-          s.cdp.hint = 'MiniMax 正在运行但未开启 CDP 调试端口 (9223)。可用 scripts/launch-with-debug.js 启用。';
-        } else {
+        s.quota = await cdp.getQuotaStatus({ includeUi: cdpUp });
+        if (!cdpUp && s.app.running) {
+          s.cdp.hint = 'MiniMax 正在运行但 CDP 未连接；官方额度查询不依赖 CDP。需要启用调试时先确认没有在途任务，避免重启干扰当前会话。';
+        } else if (!cdpUp) {
           s.cdp.hint = 'MiniMax Code 尚未运行。';
         }
 
@@ -80,43 +77,18 @@ async function dispatch(name, args = {}, ctx = null) {
           } catch (_) {}
         }
 
-        const quotaLimited = Boolean(s.quota && s.quota.isLimited);
-        if (quotaLimited) {
-          const rawWait = typeof s.quota.waitSeconds === 'number' ? s.quota.waitSeconds : null;
-          const wakeAfterSeconds = rawWait !== null ? Math.max(30, rawWait + 30) : 600;
-          const wakeAtMs = typeof s.quota.resetAtMs === 'number'
-            ? s.quota.resetAtMs + 30000
-            : Date.now() + wakeAfterSeconds * 1000;
-          s.wakeup = {
-            shouldSchedule: true,
-            reason: 'quota_limited',
-            wakeAfterSeconds,
-            wakeAtMs,
-            wakeAt: db.localTime(wakeAtMs),
-            exact: rawWait !== null,
-            autoResumeActive: true,
-            instruction: rawWait !== null
-              ? `不要让用户手动唤醒或反复发“继续”：MiniMax 原生 auto_resume 与后台 watch/async-watcher 会在 ${wakeAfterSeconds}s 额度重置后全自动续跑。请后台挂接 scripts/async-watcher.js 等待任务完成回执；仅在无常驻 watcher 时才用 schedule 到点复查。`
-              : '已触达额度上限但未解析出重置时间：后台 watch/async-watcher 会持续检测恢复并自动续传，无常驻 watcher 时可设 600 秒一次性定时唤醒复查。',
-          };
-        } else if (!cdpUp && brQuotaErrors > 0) {
-          const wakeAfterSeconds = 600;
-          const wakeAtMs = Date.now() + wakeAfterSeconds * 1000;
-          s.wakeup = {
-            shouldSchedule: true,
-            reason: 'cdp_offline_with_quota_errors',
-            wakeAfterSeconds,
-            wakeAtMs,
-            wakeAt: db.localTime(wakeAtMs),
-            exact: false,
-            instruction: '检测到近期额度受限会话但 CDP 离线：请先运行 scripts/launch-with-debug.js 后交由 async-watcher / watch 守护等待重置并自动续传；无常驻 watcher 时可设 600 秒定时唤醒复查。',
-          };
-        } else if (cdpUp && s.quota && !s.quota.isLimited && brQuotaErrors > 0) {
+        // A read is not authorization to install observers, resume work or schedule
+        // another request. Native pending plans are evidence, not proof of a live daemon.
+        const plans = require('../gateway/resume').loadNativeAutoResumeMap();
+        s.recovery = { nativePendingPlans: plans.size };
+        if (s.quota.isLimited === true || brQuotaErrors > 0) {
           s.wakeup = {
             shouldSchedule: false,
-            reason: 'quota_available',
-            autoResumeAvailable: true,
-            instruction: '当前额度已恢复可用，后台 watch 与 resume.autoResume 会自动识别近期受限根会话并续跑（也可用 async-watcher 监听直到完成）。',
+            reason: s.quota.isLimited === true ? 'quota_limited'
+              : s.quota.isLimited === false ? 'quota_available' : 'quota_unknown',
+            resetAtMs: s.quota.resetAtMs,
+            waitSeconds: s.quota.waitSeconds,
+            instruction: '区分五小时和周额度；2056 不证明周额度耗尽。保留原任务并尊重用户暂停；已存在的原生恢复由客户端负责，不据此新建定时器、追加指导或重复派发。',
           };
         }
         return ok(s);

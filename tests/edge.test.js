@@ -363,10 +363,10 @@ function payload(res) {
     };
     const fakeCdp = {
       isAvailable: async () => true,
-      getQuotaStatus: async () => ({ isLimited: step < 2 }), // 第 2 步之后额度重置恢复
+      getQuotaStatus: async () => ({ scope: 'session', sessionId: 'mvs_test_2056', isLimited: step < 2 }), // 已验证目标会话额度，第 2 步后恢复
     };
     const ev = await watchTask(
-      { sessionId: 'mvs_test_2056', afterMessageId: 90, pollMs: 1, quotaPollMs: 1, nativeGraceSeconds: 0 },
+      { sessionId: 'mvs_test_2056', afterMessageId: 90, pollMs: 1, quotaPollMs: 1, nativeGraceSeconds: 0, autoResume: true },
       {
         db: fakeDb,
         cdp: fakeCdp,
@@ -411,6 +411,25 @@ function payload(res) {
     assert.strictEqual(ev.event, 'APP_OFFLINE');
   });
 
+  await checkAsync('autoResume 额度未知时不发送续传消息', async () => {
+    const resume = require(path.join(ROOT, 'src/gateway/resume'));
+    const r = await resume.autoResume({
+      sessionId: 'mvs_unknown_quota',
+      explicit: true,
+      ignoreIdle: true,
+      quotaOverride: { isLimited: null },
+      queryFn: () => [{
+        session_id: 'mvs_unknown_quota', title: '未知额度', session_kind: 'conversation',
+        parent_session_id: null, status: 'error', error_message: '(2056)', updated_at_ms: Date.now(),
+      }],
+      execute: async () => { throw new Error('未知额度禁止发送'); },
+      activateFn: async () => { throw new Error('未知额度禁止激活'); },
+    });
+    assert.strictEqual(r.resumedCount, 0);
+    assert.strictEqual(r.quotaAvailable, null);
+    assert.strictEqual(r.waitingCount, 1);
+  });
+
   await checkAsync('autoResume 在锁屏 loginwindow 且 CDP 焦点就绪时可经审计兜底发送', async () => {
     const resume = require(path.join(ROOT, 'src/gateway/resume'));
     const calls = [];
@@ -418,7 +437,7 @@ function payload(res) {
       sessionId: 'mvs_locked',
       ignoreIdle: true,
       explicit: true,
-      quotaOverride: { isLimited: false },
+      quotaOverride: { scope: 'session', sessionId: 'mvs_locked', isLimited: false },
       queryFn: () => [{
         session_id: 'mvs_locked', title: '锁屏续传', session_kind: 'conversation',
         parent_session_id: null, status: 'error', error_message: '(2056)', updated_at_ms: Date.now(),

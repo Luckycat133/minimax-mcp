@@ -20,6 +20,7 @@ const audit = require('./audit');
 const { cdp } = require('./cdp');
 const policyMod = require('./policy');
 const { activateDesktop } = require('./desktop');
+const { sessionQuota } = require('./quota');
 
 const BOT_STATE_PATH = path.join(os.homedir(), '.minimax', 'v2', 'plugin-data', 'liveboards', 'minimax-bot', 'state.json');
 
@@ -102,7 +103,7 @@ function isQuotaErrorText(msg) {
 }
 
 /**
- * 扫描当前因额度耗尽 (2056) 或队列暂停而挂起的会话（严格只读 SQLite）。
+ * 扫描当前请求受额度限制 (2056) 或队列暂停而挂起的会话（严格只读 SQLite）。
  */
 function scanQuotaSessions(opts = {}) {
   const { sessionId = null, limit = 50, queryFn = db.query, botStatePath = BOT_STATE_PATH } = opts;
@@ -272,20 +273,8 @@ async function autoResume(opts = {}) {
     quota = await cdpDriver.getQuotaStatus().catch(() => null);
   }
 
-  if (!quota || quota.isLimited) {
-    return {
-      ok: true,
-      dryRun,
-      quotaAvailable: false,
-      quotaStatus: quota || null,
-      resumedCount: 0,
-      skippedCount: 0,
-      waitingCount: candidates.length,
-      results: [],
-    };
-  }
-
   const results = [];
+  const eligibility = [];
   let resumedCount = 0;
   let skippedCount = 0;
   let waitingCount = 0;
@@ -344,6 +333,19 @@ async function autoResume(opts = {}) {
       continue;
     }
 
+    const modelName = (sessionId === s.sessionId && opts.modelName) || s.nativeAutoResume?.modelName || null;
+    const scopedQuota = sessionQuota(quota, { sessionId: s.sessionId, modelName });
+    eligibility.push(scopedQuota.isLimited);
+    if (scopedQuota.isLimited !== false) {
+      waitingCount += 1;
+      results.push({
+        sessionId: s.sessionId, title: s.title, type: s.type,
+        waitingQuota: true, quotaEligibility: scopedQuota,
+        why: scopedQuota.isLimited === true ? '该会话适用窗口仍受限' : '该会话的模型或套餐额度适用性未知，等待有据状态或原生恢复',
+      });
+      continue;
+    }
+
     if (dryRun) {
       resumedCount += 1;
       results.push({
@@ -352,6 +354,7 @@ async function autoResume(opts = {}) {
         type: s.type,
         tool: s.type === 'bot' ? 'minimax_bot' : 'minimax_agent',
         planned: true,
+        quotaEligibility: scopedQuota,
         why: decision.why,
       });
       continue;
@@ -415,6 +418,7 @@ async function autoResume(opts = {}) {
         tool: s.type === 'bot' ? 'minimax_bot' : 'minimax_agent',
         ok,
         verified,
+        quotaEligibility: scopedQuota,
         why: decision.why,
         ...(error ? { error } : {}),
         detail,
@@ -428,13 +432,14 @@ async function autoResume(opts = {}) {
         tool: s.type === 'bot' ? 'minimax_bot' : 'minimax_agent',
         ok: false,
         verified: false,
+        quotaEligibility: scopedQuota,
         why: decision.why,
         error: err && err.message ? err.message : String(err),
       });
     }
   }
 
-  if (!dryRun && results.some((r) => !r.skipped && !r.waitingNative)) {
+  if (!dryRun && results.some((r) => !r.skipped && !r.waitingNative && !r.waitingQuota)) {
     history.lastResetCheck = now;
     saveHistory(history);
   }
@@ -442,7 +447,8 @@ async function autoResume(opts = {}) {
   return {
     ok: true,
     dryRun,
-    quotaAvailable: true,
+    quotaAvailable: eligibility.length && eligibility.every((x) => x === false) ? true
+      : eligibility.length && eligibility.every((x) => x === true) ? false : null,
     quotaStatus: quota,
     resumedCount,
     skippedCount,

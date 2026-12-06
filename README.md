@@ -20,6 +20,8 @@
 
 常用参数和旧调用的迁移方式见 [MCP 工具面](skills/minimax-mcp/references/mcp-surface.md)。会话、Bot 和问卷的工作流见 [MiniMax MCP Skill](skills/minimax-mcp/SKILL.md)。
 
+`minimax_status.quota` 优先读取当前本地账号的官方只读额度接口，分别报告五小时和周额度、来源及观测时间。`isLimited:null` 表示无法确认；没有界面限额横幅不表示额度已恢复，2056 也不证明周额度耗尽。账户 general 观测与会话模型适用性分开：兜底恢复只有在模型及官方套餐事实明确时才选择该会话适用窗口；旧 Plus 或缺失事实保持 unknown。状态查询不创建定时器、不恢复任务；已有原生恢复由客户端负责。可选 `async-watcher` 默认只观察，显式 `--auto-resume` 才允许已授权且会话额度已确认的兜底续传。派工后让执行方自主推进，仅围绕实际阻塞和结果验收沟通。
+
 ## 安装与配置
 
 需要 macOS、Node.js 22+、Python 3、SQLite 3，以及已登录的 [MiniMax Code](https://agent.minimax.cn/)。

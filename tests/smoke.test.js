@@ -49,7 +49,10 @@ async function main() {
       assert.equal(typeof status.cdp.online, 'boolean');
       cdpOnline = status.cdp.online;
       assert.equal(typeof status.attention.pendingQuestions, 'number');
-      if (status.cdp.online) assert.equal(typeof status.quota?.isLimited, 'boolean');
+      assert.ok([true, false, null].includes(status.quota?.isLimited));
+      assert.equal(typeof status.quota?.observedAtMs, 'number');
+      assert.equal(typeof status.recovery.nativePendingPlans, 'number');
+      if (status.wakeup) assert.equal(status.wakeup.shouldSchedule, false);
       assert.equal((await call('minimax_status', { includeBrief: false })).attention, undefined);
     });
     const list = (await call('minimax_session', { limit: 3 })).sessions;

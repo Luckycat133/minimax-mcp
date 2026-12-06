@@ -512,10 +512,19 @@ class MiniMaxCDPDriver {
     }
   }
 
-  /**
-   * Get quota and reset-card status from the UI.
-   */
-  async getQuotaStatus() {
+  /** Official account percentages first; the UI is a labelled fallback only. */
+  async getQuotaStatus({ includeUi = true } = {}) {
+    const { readOfficialQuota } = require('./quota');
+    const official = await readOfficialQuota();
+    if (official.isLimited !== null || !includeUi) return official;
+    try {
+      const ui = await this.getUiQuotaStatus();
+      return ui.isLimited === null ? official : { ...ui, officialReason: official.reason || 'incomplete-windows' };
+    } catch (_) { return official; }
+  }
+
+  /** Get scoped quota evidence from the currently visible UI, not its absence. */
+  async getUiQuotaStatus() {
     const script = `
       (() => {
         const banner = document.querySelector(".usage-limit-banner, [data-testid*='limit']");
@@ -586,10 +595,16 @@ class MiniMaxCDPDriver {
           (weeklyRemainingPct !== null && weeklyRemainingPct <= 0);
 
         const isHardLimited = Boolean(resetBtn) || isAriaLimited || /已达到?[^。\\n]{0,12}上限/.test(text) || /usage limit reached/i.test(text);
+        const isLimited = isHardLimited ? true
+          : fiveHourRemainingPct !== null && weeklyRemainingPct !== null ? false : null;
         const waitSeconds = resetAtMs ? Math.max(0, Math.ceil((resetAtMs - Date.now()) / 1000)) : null;
 
         return {
-          isLimited: isHardLimited,
+          status: isLimited === null ? 'unknown' : isLimited ? 'limited' : 'available',
+          isLimited,
+          source: 'ui',
+          scope: 'visible-account-ui',
+          observedAtMs: Date.now(),
           isApproachingLimit: Boolean(banner) && !isHardLimited,
           fiveHourRemainingPct,
           weeklyRemainingPct,

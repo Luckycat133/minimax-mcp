@@ -2,21 +2,22 @@
 'use strict';
 
 /**
- * async-watcher.js — 任务级全自动异步监听器（支持跨 2056 限流等待与断点续传兜底）
+ * async-watcher.js — 可选的任务级监听器（默认只观察，原生恢复优先）
  *
- * 目标：让上层 Agent 发完任务后只需后台挂接本监听器即可，期间即便触发 5 小时额度上限 (2056)，
- * 也静默等到重置并确认续跑（原生 auto_resume 优先，未拉起时由 resume.js 自动兜底），
+ * 仅在用户需要独立完成回调且现有控制器不提供时使用。2056 不区分五小时与周限制。
+ * 默认等待原生恢复；只有显式 --auto-resume 才允许 resume.js 发送兜底续传，
  * 直到任务真正完成 (`idle`)、遇到需人工拍板的问卷 (`QUESTION_PENDING`) 或非限流真报错 (`TASK_ERROR`)
  * 才输出单行 JSON 唤醒上层，而不是反复中断要求点“继续”。
  *
  * 用法：
- *   node scripts/async-watcher.js [sessionId] [maxWaitSeconds] [--after <msgId>] [--no-auto-resume]
+ *   node scripts/async-watcher.js [sessionId] [maxWaitSeconds] [--after <msgId>] [--auto-resume]
  */
 
 const defaultDb = require('../src/gateway/db');
 const defaultGui = require('../src/gateway/gui');
 const { cdp: defaultCdp } = require('../src/gateway/cdp');
 const defaultResume = require('../src/gateway/resume');
+const { sessionQuota } = require('../src/gateway/quota');
 const { setTimeout: defaultDelay } = require('node:timers/promises');
 
 function parseArgs(argv) {
@@ -24,7 +25,7 @@ function parseArgs(argv) {
     sessionId: null,
     maxWaitSeconds: 28800, // 默认覆盖完整 5h 重置周期 + 缓冲 (8h)
     afterMessageId: null,
-    autoResume: true,
+    autoResume: false,
     nativeGraceSeconds: 45,
     offlineGraceSeconds: 60,
     pollMs: 3000,
@@ -37,6 +38,8 @@ function parseArgs(argv) {
       opts.afterMessageId = Number(argv[++i]);
     } else if (a === '--max-wait' && argv[i + 1] !== undefined) {
       opts.maxWaitSeconds = Number(argv[++i]);
+    } else if (a === '--auto-resume') {
+      opts.autoResume = true;
     } else if (a === '--no-auto-resume') {
       opts.autoResume = false;
     } else if (a === '--grace' && argv[i + 1] !== undefined) {
@@ -66,7 +69,7 @@ async function watchTask(rawOpts = {}, deps = {}) {
   const opts = {
     maxWaitSeconds: 28800,
     afterMessageId: null,
-    autoResume: true,
+    autoResume: false,
     nativeGraceSeconds: 45,
     offlineGraceSeconds: 60,
     pollMs: 3000,
@@ -207,7 +210,8 @@ async function watchTask(rawOpts = {}, deps = {}) {
       }
       const quota = cdpUp ? await cdp.getQuotaStatus().catch(() => null) : null;
 
-      if (quota && !quota.isLimited && opts.autoResume) {
+      const scopedQuota = sessionQuota(quota, { sessionId: resolvedSid, modelName: nativeEntry?.modelName });
+      if (scopedQuota.isLimited === false && opts.autoResume) {
         const graceUntil = nativeEntry ? Number(nativeEntry.resumeAtMs || 0) + opts.nativeGraceSeconds * 1000 : 0;
 
         if (now >= graceUntil && (now - lastResumeAttemptAt >= 60000)) {
@@ -220,6 +224,7 @@ async function watchTask(rawOpts = {}, deps = {}) {
             now,
             cdpDriver: cdp,
             quotaOverride: quota,
+            modelName: nativeEntry?.modelName,
             execute: deps.execute,
             activateFn: deps.activateFn,
             queryFn: db.query,

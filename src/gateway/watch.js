@@ -532,7 +532,7 @@ async function tick(opts = {}) {
       });
       if (rResume && Array.isArray(rResume.results)) {
         for (const item of rResume.results) {
-          if (item.skipped || item.waitingNative) continue;
+          if (item.skipped || item.waitingNative || item.waitingQuota) continue;
           if (!dryRun) actionBudget = Math.max(0, actionBudget - 1);
           actions.push({
             tool: item.tool || 'minimax_agent',
