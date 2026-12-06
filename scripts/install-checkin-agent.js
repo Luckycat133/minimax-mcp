@@ -10,7 +10,7 @@ const { createHash, randomBytes } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
 const LABEL = 'com.minimax.daily-checkin';
-const SOURCE_FILES = ['scripts/auto-checkin.js', 'src/gateway/cdp.js', 'src/gateway/quota.js'];
+const SOURCE_FILES = ['scripts/auto-checkin.js', 'src/gateway/cdp.js', 'src/gateway/cdp-transport.js', 'src/gateway/cdp-scripts.js', 'src/gateway/quota.js'];
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const xml = (value) => String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
 

@@ -4,22 +4,22 @@ const { setTimeout: delay } = require('node:timers/promises');
 const db = require('./db');
 const gui = require('./gui');
 const { cdp } = require('./cdp');
-const { activateDesktop, requireFront } = require('./desktop');
+const {
+  activateDesktop,
+  requireFront,
+  requireCdp,
+  checkStop,
+  requireSuccess,
+  waitForTarget,
+  switchToSession,
+} = require('./desktop');
 
-const CDP_UNAVAILABLE = 'MiniMax CDP 未连接。请启用 CDP 后再控制会话';
 let lastControl = Promise.resolve();
 
 function control(action) {
   const next = lastControl.then(action);
   lastControl = next.catch(() => {});
   return next;
-}
-
-function resolveTarget(sessionId) {
-  if (sessionId === undefined) return null;
-  const sid = db.resolveSession(sessionId);
-  if (!sid) throw new Error(`找不到会话或前缀不唯一: ${sessionId}。请使用完整 sessionId`);
-  return sid;
 }
 
 function recentActivity(quietSeconds) {
@@ -47,25 +47,6 @@ function checkActivity(quietSeconds) {
   throw new Error(`MiniMax 近期有会话活动，草稿和消息均未写入。确认后可用 force:true。${examples.join('、')}`);
 }
 
-function requireSuccess(result, fallback) {
-  if (result?.ok !== true) throw new Error(result?.error || fallback);
-  return result;
-}
-
-function checkStop(ctx) {
-  if (ctx?.shouldStop?.()) throw new Error('客户端已取消操作');
-}
-
-async function waitForTarget(target) {
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    const state = await cdp.controlContext(target.sessionId);
-    if (state?.windowFocused === false) throw new Error('MiniMax 窗口已失去前台焦点，等待目标会话已停止');
-    if (state?.composerReady && (target.newSession ? state.newTaskOpen : state.activeSessionId === target.sessionId)) return;
-    if (attempt < 11) await delay(150);
-  }
-  throw new Error('MiniMax 未确认目标会话，操作已停止');
-}
-
 async function openNewTask() {
   requireFront();
   const result = requireSuccess(await cdp.newTask(), '打开新任务失败');
@@ -75,9 +56,9 @@ async function openNewTask() {
 
 async function stop({ sessionId, afterMessageId }, ctx) {
   checkStop(ctx);
-  const targetId = resolveTarget(sessionId);
+  const targetId = db.requireSession(sessionId, { allowUndefined: true });
   requireFront();
-  if (!await cdp.isAvailable()) throw new Error(CDP_UNAVAILABLE);
+  await requireCdp();
   const activeId = targetId || (await cdp.controlContext())?.activeSessionId;
   if (!activeId) throw new Error('没有可验证的当前会话');
   const active = db.activeTurn(activeId);
@@ -138,7 +119,7 @@ async function verifyGuiSession(expectedId = null) {
 
 // Legacy coordinates still need a verified session for typing and delivery receipts.
 async function sendViaGui(args, at, ctx) {
-  if (!await cdp.isAvailable()) throw new Error(CDP_UNAVAILABLE);
+  await requireCdp();
   const sessionId = await verifyGuiSession();
   const coords = gui.inputCoords(gui.mainWindow(), at, 'chat');
   if (!coords || gui.topmostAt(coords.x, coords.y)?.app !== gui.APP) {
@@ -164,7 +145,7 @@ async function send(args, ctx) {
   const { message, newSession, force, preview, quietSeconds = 300 } = args;
   if (!message?.trim()) throw new Error('send 需要非空 message');
   if (newSession && args.sessionId !== undefined) throw new Error('newSession 和 sessionId 互斥');
-  const sessionId = resolveTarget(args.sessionId);
+  const sessionId = db.requireSession(args.sessionId, { allowUndefined: true });
   const coords = args.at?.match(/^\s*(\d+)\s*,\s*(\d+)\s*$/);
   if (args.at !== undefined && !coords) throw new Error('at 坐标须采用 "x,y" 格式');
   const at = coords ? `${coords[1]},${coords[2]}` : null;
@@ -189,16 +170,15 @@ async function send(args, ctx) {
     if (!force) checkActivity(quietSeconds);
     requireFront();
     if (at) return sendViaGui(args, at, ctx);
-    if (!await cdp.isAvailable()) throw new Error(CDP_UNAVAILABLE);
+    await requireCdp();
 
     if (newSession) await openNewTask();
-    if (sessionId) {
-      requireFront();
-      requireSuccess(await cdp.switchSession(sessionId), '切换会话失败');
-      await waitForTarget({ sessionId });
-    }
+    if (sessionId) await switchToSession(sessionId);
     const current = await cdp.controlContext(sessionId);
-    const target = { sessionId: sessionId || (!newSession ? current?.activeSessionId : null) || null, newSession: newSession || current?.newTaskOpen === true };
+    const target = {
+      sessionId: sessionId || (!newSession ? current?.activeSessionId : null) || null,
+      newSession: newSession || current?.newTaskOpen === true,
+    };
     if (!target.sessionId && !target.newSession) throw new Error('无法确认当前会话或新任务页');
     if (target.sessionId && target.newSession) throw new Error('当前会话已切换到新任务页');
     checkStop(ctx);
@@ -206,7 +186,7 @@ async function send(args, ctx) {
     requireSuccess(await cdp.typeMessage(message, target), 'MiniMax 未确认草稿内容');
     if (!args.send) return { sent: false, sessionId: target.sessionId, via: 'cdp', note: '草稿已填入，send:true 才会提交' };
 
-    if (ctx?.shouldStop?.()) throw new Error('客户端已取消发送，草稿已填入');
+    checkStop(ctx, '客户端已取消发送，草稿已填入');
     requireFront();
     const before = db.maxMessageId();
     const submission = await cdp.sendMessage(message, target).catch(() => null);

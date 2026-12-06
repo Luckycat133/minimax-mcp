@@ -9,12 +9,12 @@
  */
 
 const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const MAC_GUI = path.join(__dirname, '..', '..', 'scripts', 'mac_gui.py');
 const PYTHON = process.env.MINIMAX_PYTHON || 'python3';
 const APP = 'MiniMax Code';
-const fs = require('node:fs');
 
 function gui(args, timeout = 60000) {
   return execFileSync(PYTHON, [MAC_GUI, ...args], {
@@ -29,25 +29,27 @@ const WIN_ALL_RE = /^\s*(\d+)\s+(\d+)\s+(是|否)\s+(-?[\d.]+),(-?[\d.]+)\s+(\d+
 const FRONT_RE = /前台窗口:\s*(.*?)\s*\|\s*(.*?)\s*\|\s*PID=(\d+)\s*\|\s*(-?[\d.]+),(-?[\d.]+)\s+(\d+)x(\d+)/;
 const ACTIVE_RE = /活跃应用:\s*(.*?)\s*\|\s*原名=(.*?)\s*\|\s*PID=(\d+)\s*\|\s*(.+)/;
 
-/** 列出全部可见窗口（z-order，最前在第一行）。 */
-function windows() {
-  const out = gui(['windows']);
+function parseWindows(output, regex, mapMatch) {
   const list = [];
-  for (const line of out.split('\n')) {
-    const m = line.match(WIN_RE);
-    if (!m) continue;
-    list.push({
-      pid: Number(m[1]),
-      layer: Number(m[2]),
-      x: Number(m[3]),
-      y: Number(m[4]),
-      width: Number(m[5]),
-      height: Number(m[6]),
-      title: m[7].trim(),
-      app: m[8].trim(),
-    });
+  for (const line of output.split('\n')) {
+    const m = line.match(regex);
+    if (m) list.push(mapMatch(m));
   }
   return list;
+}
+
+/** 列出全部可见窗口（z-order，最前在第一行）。 */
+function windows() {
+  return parseWindows(gui(['windows']), WIN_RE, (m) => ({
+    pid: Number(m[1]),
+    layer: Number(m[2]),
+    x: Number(m[3]),
+    y: Number(m[4]),
+    width: Number(m[5]),
+    height: Number(m[6]),
+    title: m[7].trim(),
+    app: m[8].trim(),
+  }));
 }
 
 function appWindows(app = APP) {
@@ -60,32 +62,22 @@ function appWindows(app = APP) {
  * 那种情况下会误判成"App 没有窗口"，所以几何信息必须用这个兜底。
  */
 function windowsAll() {
-  const out = gui(['windowsall']);
-  const list = [];
-  for (const line of out.split('\n')) {
-    const m = line.match(WIN_ALL_RE);
-    if (!m) continue;
-    list.push({
-      pid: Number(m[1]),
-      layer: Number(m[2]),
-      onScreen: m[3] === '是',
-      x: Number(m[4]),
-      y: Number(m[5]),
-      width: Number(m[6]),
-      height: Number(m[7]),
-      title: m[8].trim(),
-      app: m[9].trim(),
-    });
-  }
-  return list;
+  return parseWindows(gui(['windowsall']), WIN_ALL_RE, (m) => ({
+    pid: Number(m[1]),
+    layer: Number(m[2]),
+    onScreen: m[3] === '是',
+    x: Number(m[4]),
+    y: Number(m[5]),
+    width: Number(m[6]),
+    height: Number(m[7]),
+    title: m[8].trim(),
+    app: m[9].trim(),
+  }));
 }
 
 /** MiniMax 的 PID。先看在屏窗口，再用全部窗口兜底。 */
 function minimaxPid() {
-  const onScreen = windows().find((w) => w.app === APP);
-  if (onScreen) return onScreen.pid;
-  const any = windowsAll().find((w) => w.app === APP);
-  return any ? any.pid : null;
+  return (windows().find((w) => w.app === APP) || windowsAll().find((w) => w.app === APP))?.pid ?? null;
 }
 
 /**
@@ -119,7 +111,6 @@ function displayScale() {
   return Number.isFinite(v) && v > 0 ? v : 1;
 }
 
-/** 取 MiniMax 的主窗口：优先在屏的，其次用全部窗口兜底（避开屏幕外的侧栏窗口）。 */
 /**
  * 主窗口的宽度下限。
  * 原来是硬编码 800，那是在 5K 屏上量出来的——用户把窗口拖窄到 700 时，
@@ -127,22 +118,23 @@ function displayScale() {
  */
 const MIN_MAIN_WIDTH = Number(process.env.MINIMAX_MIN_WINDOW_WIDTH || 320);
 
+function pickLargestWindow(candidates) {
+  const wide = candidates.filter((w) => w.width >= MIN_MAIN_WIDTH);
+  if (!wide.length) return null;
+  wide.sort((a, b) => b.width * b.height - a.width * a.height);
+  return wide[0];
+}
+
 function mainWindow() {
   // 焦点窗口优先：按键和输入就是去这里的，哪怕它比别的窗口小
   const focused = focusedWindow();
   if (focused && focused.width >= MIN_MAIN_WIDTH) {
     return { ...focused, visible: true, source: 'focused' };
   }
-  const onScreen = appWindows().filter((w) => w.width >= MIN_MAIN_WIDTH);
-  if (onScreen.length) {
-    onScreen.sort((a, b) => b.width * b.height - a.width * a.height);
-    return { ...onScreen[0], visible: true, source: 'largest' };
-  }
-  const all = windowsAll().filter((w) => w.app === APP && w.width >= MIN_MAIN_WIDTH);
-  if (all.length) {
-    all.sort((a, b) => b.width * b.height - a.width * a.height);
-    return { ...all[0], visible: false, source: 'all-windows' };
-  }
+  const onScreen = pickLargestWindow(appWindows());
+  if (onScreen) return { ...onScreen, visible: true, source: 'largest' };
+  const hidden = pickLargestWindow(windowsAll().filter((w) => w.app === APP));
+  if (hidden) return { ...hidden, visible: false, source: 'all-windows' };
   return null;
 }
 
@@ -179,8 +171,7 @@ function topmostApp() {
  * 用来防止"坐标算对了，但那个位置上盖着别的 App 的悬浮面板"。
  */
 function topmostAt(x, y) {
-  const list = windows();
-  for (const w of list) {
+  for (const w of windows()) {
     if (x >= w.x && x <= w.x + w.width && y >= w.y && y <= w.y + w.height) {
       return { app: w.app, title: w.title, pid: w.pid };
     }
@@ -218,14 +209,12 @@ function activate(pid) {
  */
 function ensureFront(tries = 4) {
   for (let i = 0; i < tries; i += 1) {
-    const a = activeApp();
-    if (a && a.app === APP) return true;
+    if (activeApp()?.app === APP) return true;
     const w = mainWindow();
     if (w) activate(w.pid);
     sleep(800);
   }
-  const a = activeApp();
-  return Boolean(a && a.app === APP);
+  return activeApp()?.app === APP;
 }
 
 function sleep(ms) {
@@ -256,9 +245,13 @@ function clipboard(text) {
   execFileSync('pbcopy', [], { input: text, encoding: 'utf8' });
 }
 
+function safeShotName(name, fallback = 'shot') {
+  return String(name || fallback).replace(/[^\w.-]+/g, '_').slice(0, 40) || fallback;
+}
+
 /** 截图。mode=screen 全屏；mode=region 需要传 x,y,w,h。返回保存路径。 */
 function screenshot(name = 'shot', mode = 'screen', region = null) {
-  const safe = String(name).replace(/[^\w.-]+/g, '_').slice(0, 40) || 'shot';
+  const safe = safeShotName(name, 'shot');
   if (mode === 'region' && region) {
     const out = path.join(__dirname, '..', '..', 'screenshots');
     fs.mkdirSync(out, { recursive: true });
@@ -316,6 +309,7 @@ module.exports = {
   typeText,
   pressKey,
   clipboard,
+  safeShotName,
   screenshot,
   inputCoords,
   sleep,

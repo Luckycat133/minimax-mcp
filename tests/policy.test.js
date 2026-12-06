@@ -1,28 +1,16 @@
 'use strict';
 /**
  * policy.test.js — 风险分类与自动裁决的纯逻辑测试。
- *
- * 这层判错的后果比工具层严重得多：判低了会替用户做掉不该做的决定，
- * 判高了会把所有事都推回给人（等于没自动化）。所以每个判据都要有反例。
  */
 
 const assert = require('node:assert');
 const path = require('node:path');
+const { createSuite } = require('./helpers/check-runner');
 
 const ROOT = path.join(__dirname, '..');
 const pol = require(path.join(ROOT, 'src/gateway/policy'));
+const { check, run } = createSuite();
 
-const results = [];
-function check(name, fn) {
-  try {
-    fn();
-    results.push({ name, pass: true });
-  } catch (err) {
-    results.push({ name, pass: false, detail: err.message });
-  }
-}
-
-/** 造一条问卷。 */
 function q({ title = '', question = '', options = [], steps = null }) {
   return {
     requestId: 'ask_x',
@@ -41,8 +29,6 @@ function q({ title = '', question = '', options = [], steps = null }) {
 
 const OPT_YES = { optionId: 'o1', label: '继续', recommended: true };
 const OPT_NO = { optionId: 'o2', label: '先停一下', recommended: false };
-
-// ---------- 高风险：一律不自动 ----------
 
 check('涉及钱 → high', () => {
   const r = pol.classifyQuestion(q({ title: '套餐选择', options: [{ optionId: 'a', label: '升级套餐到 Pro', recommended: true }] }));
@@ -81,8 +67,6 @@ check('高风险即使有 recommended 也不自动', () => {
   assert.strictEqual(r.autoAnswerable, false);
 });
 
-// ---------- 中风险：要人看 ----------
-
 check('没有 recommended → 至少 medium', () => {
   const r = pol.classifyQuestion(q({
     question: '用哪个方案？',
@@ -117,8 +101,6 @@ check('什么都没命中 → 保守按 medium', () => {
   assert.ok(r.reasons.some((x) => /保守/.test(x)), r.reasons.join('|'));
 });
 
-// ---------- 低风险：可自动 ----------
-
 check('「要不要继续」+ 推荐 → low 且可自动', () => {
   const r = pol.classifyQuestion(q({ question: '要不要继续跑剩下的？', options: [OPT_YES, OPT_NO] }));
   assert.strictEqual(r.level, 'low', r.reasons.join('|'));
@@ -135,12 +117,9 @@ check('措辞低风险但没推荐答案 → 升到 medium，不可自动', () =
     question: '要不要继续？',
     options: [{ optionId: 'a', label: '继续' }, { optionId: 'b', label: '停' }],
   }));
-  // 关键设计：没有推荐答案意味着"出题方认为要人判断"，所以不能只看措辞
   assert.strictEqual(r.level, 'medium', r.reasons.join('|'));
   assert.strictEqual(r.autoAnswerable, false, '没有推荐答案时不该替人挑');
 });
-
-// ---------- 裁决 ----------
 
 check('mode=off 什么都不做', () => {
   const d = pol.decideQuestion(q({ question: '要不要继续？', options: [OPT_YES] }), { policy: { mode: 'off' } });
@@ -194,8 +173,6 @@ check('风险超过上限 → ask_human', () => {
   assert.strictEqual(d.action, 'ask_human');
   assert.ok(/超过上限/.test(d.why), d.why);
 });
-
-// ---------- 自动催促 ----------
 
 const SESSION = { sessionId: 'mvs_x', status: 'idle' };
 
@@ -323,9 +300,4 @@ check('自动续传：IM 渠道会话与并发运行冲突默认保护跳过', (
   assert.ok(/争抢额度/.test(dBusy.why), dBusy.why);
 });
 
-const failed = results.filter((r) => !r.pass);
-for (const r of results) {
-  console.log(`${r.pass ? '[OK]  ' : '[FAIL]'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
-}
-console.log(`\n${results.length - failed.length}/${results.length} 通过`);
-process.exit(failed.length ? 1 : 0);
+run();

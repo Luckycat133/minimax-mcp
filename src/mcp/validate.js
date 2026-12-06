@@ -8,13 +8,17 @@
  * 比崩溃更糟。
  *
  * 这里实现 JSON Schema 的一个够用子集：type / required / enum / minimum /
- * maximum / properties / additionalProperties / items / minLength。
+ * maximum / properties / additionalProperties / items / minLength / maxLength / pattern。
  * 不追求完整规范，追求"把明显错的参数挡在门外"。
  */
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 const TYPE_CHECKS = {
-  object: (v) => v !== null && typeof v === 'object' && !Array.isArray(v),
-  array: (v) => Array.isArray(v),
+  object: isPlainObject,
+  array: Array.isArray,
   string: (v) => typeof v === 'string',
   number: (v) => typeof v === 'number' && Number.isFinite(v),
   integer: (v) => typeof v === 'number' && Number.isInteger(v),
@@ -34,24 +38,21 @@ function describe(v) {
  * path 用于拼出 "policy.autoNudge.cooldownMinutes 必须是整数" 这种可读路径。
  */
 function checkValue(schema, value, path, errors) {
-  if (!schema || typeof schema !== 'object') return;
+  if (!isPlainObject(schema)) return;
 
-  // type
   if (schema.type) {
     const types = Array.isArray(schema.type) ? schema.type : [schema.type];
     const ok = types.some((t) => (TYPE_CHECKS[t] ? TYPE_CHECKS[t](value) : true));
     if (!ok) {
       errors.push(`${path} 类型应为 ${types.join('|')}，实际是 ${describe(value)}`);
-      return; // 类型不对就没法继续往下查
+      return;
     }
   }
 
-  // enum
   if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
     errors.push(`${path} 只能是 ${schema.enum.map((x) => JSON.stringify(x)).join(' / ')}，实际是 ${JSON.stringify(value)}`);
   }
 
-  // 数字范围
   if (typeof value === 'number') {
     if (typeof schema.minimum === 'number' && value < schema.minimum) {
       errors.push(`${path} 不能小于 ${schema.minimum}，实际是 ${value}`);
@@ -61,7 +62,6 @@ function checkValue(schema, value, path, errors) {
     }
   }
 
-  // 字符串长度
   if (typeof value === 'string') {
     if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
       errors.push(`${path} 长度不能小于 ${schema.minLength}（当前 ${value.length}）`);
@@ -74,26 +74,26 @@ function checkValue(schema, value, path, errors) {
     }
   }
 
-  // 对象
-  if (TYPE_CHECKS.object(value) && schema.properties) {
+  if (isPlainObject(value) && schema.properties) {
+    const prefix = path ? `${path}.` : '';
     for (const key of schema.required || []) {
-      if (!Object.hasOwn(value, key) || value[key] === undefined) errors.push(`缺少必填参数 ${path ? `${path}.` : ''}${key}`);
+      if (!Object.hasOwn(value, key) || value[key] === undefined) errors.push(`缺少必填参数 ${prefix}${key}`);
     }
     if (schema.additionalProperties === false) {
+      const supported = Object.keys(schema.properties).join(', ');
       for (const key of Object.keys(value)) {
         if (!Object.hasOwn(schema.properties, key)) {
-          errors.push(`${path ? `${path}.` : ''}${key} 不是这个工具支持的参数（支持：${Object.keys(schema.properties).join(', ')}）`);
+          errors.push(`${prefix}${key} 不是这个工具支持的参数（支持：${supported}）`);
         }
       }
     }
     for (const [key, sub] of Object.entries(schema.properties)) {
       if (!Object.hasOwn(value, key) || value[key] === undefined) continue;
-      checkValue(sub, value[key], path ? `${path}.${key}` : key, errors);
+      checkValue(sub, value[key], `${prefix}${key}`, errors);
     }
   }
 
-  // 数组
-  if (TYPE_CHECKS.array(value) && schema.items) {
+  if (Array.isArray(value) && schema.items) {
     if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
       errors.push(`${path} 至少要有 ${schema.minItems} 项`);
     }
@@ -113,16 +113,22 @@ function validateArgs(tool, args) {
   const errors = [];
   const input = args === undefined || args === null ? {} : args;
 
-  if (!TYPE_CHECKS.object(input)) {
+  if (!isPlainObject(input)) {
     return { ok: false, errors: [`参数必须是一个对象，实际是 ${describe(input)}`], args: {} };
   }
 
   checkValue(tool.inputSchema || { type: 'object' }, input, '', errors);
 
-  // 补默认值（只对顶层，够用且不会让人意外）
-  const withDefaults = { ...input };
+  const withDefaults = {};
+  for (const key of Object.keys(input)) {
+    if (input[key] !== undefined) {
+      Object.defineProperty(withDefaults, key, {
+        value: input[key], enumerable: true, configurable: true, writable: true,
+      });
+    }
+  }
   for (const [key, schema] of Object.entries((tool.inputSchema || {}).properties || {})) {
-    if (withDefaults[key] === undefined && schema.default !== undefined) {
+    if (!Object.hasOwn(withDefaults, key) && schema.default !== undefined) {
       withDefaults[key] = schema.default;
     }
   }
@@ -130,4 +136,4 @@ function validateArgs(tool, args) {
   return { ok: errors.length === 0, errors, args: withDefaults };
 }
 
-module.exports = { validateArgs, checkValue };
+module.exports = { validateArgs, checkValue, isPlainObject };

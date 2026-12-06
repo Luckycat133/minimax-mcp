@@ -6,6 +6,8 @@
 
 `minimax-mcp` 是 macOS 上 MiniMax Code 的本地 stdio MCP 服务和 Agent Skill。它提供会话检索、任务调度、Bot Studio 对话、问卷和额度状态。会话数据从 MiniMax 的 SQLite 运行时库只读获取，原生会话的定向控制通过 Chrome DevTools Protocol（CDP）完成。
 
+0.3.5 的后台任务观察覆盖全部活动任务；短暂数据库或落盘失败保留待处理状态，不会报告假完成或中断 stdio。
+
 ## 工具
 
 | 工具 | 用途 |
@@ -16,7 +18,7 @@
 | `minimax_bot` | 打开 Bot Studio、查看名册、读写对话、取消或恢复轮次、回答卡片。 |
 | `minimax_questionnaire` | 查看待答问卷、预览推荐答案、提交选项。 |
 
-历史读取与会话采样默认每条文本最多 4000 个 Unicode 字符，截断会带 `contentTruncated`/`thinkingTruncated` 和原长度。全文取回用同一 `sessionId`、`limit:1`、`before:消息id+1`、`maxChars:0`，核对返回消息 ID；思考字段另加 `includeThinking:true`。这不影响 `minimax_agent` 的最终结果。
+历史读取与会话采样默认每条文本最多 4000 个 Unicode 字符，截断会带 `contentTruncated`/`thinkingTruncated` 和原长度。全文取回用同一 `sessionId`、`limit:1`、`before:消息id+1`、`maxChars:0`，核对返回消息 ID；思考字段另加 `includeThinking:true`。这不影响 `minimax_agent` 的最终结果。 未请求思考内容时，数据库查询不再提取该字段，避免隐藏的大字段撑满传输缓冲；显式请求的超大正文或思考内容仍受现有 32 MiB sqlite3 输出上限约束。
 
 常用参数和旧调用的迁移方式见 [MCP 工具面](skills/minimax-mcp/references/mcp-surface.md)。会话、Bot 和问卷的工作流见 [MiniMax MCP Skill](skills/minimax-mcp/SKILL.md)。
 
@@ -49,7 +51,13 @@ npm run doctor
 }
 ```
 
-在本机使用 `npm link` 后，也可将 `command` 设为 `minimax-mcp` 并省略 `args`。
+在本机使用 `npm link` 或全局安装 npm 包后，客户端的 PATH 能找到 `minimax-mcp` 时，可直接使用 [MCP 配置示例](skills/minimax-mcp/assets/mcp-client-config.json)。
+
+只调用一次工具时，可在源码根目录运行以下命令。若已把该包安装为当前项目的 npm 依赖，先执行 `cd "$(npm root)/minimax-mcp"`。
+
+```sh
+node scripts/call.js minimax_session '{"query":"example","limit":1}'
+```
 
 从仓库根目录运行以下命令可启用 CDP，脚本在端口未启用时会重启 MiniMax Code。默认端口为 `9223`，就绪后可在 `minimax_status` 的 `cdp.online` 字段确认。
 
@@ -95,3 +103,7 @@ node scripts/install-watch-agent.js --uninstall
 - 文档索引：[docs/README.md](docs/README.md)
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 许可证：[MIT](LICENSE)
+
+运行 `npm run pack:npm` 或 `npm run pack:mcpb` 可在 `dist/` 生成对应安装包，两种格式可同时保留。MCPB 扩展面向 macOS，要求 Node.js 22 或更高版本，使用 stdio 与桌面客户端通信。
+
+`npm test` 使用临时数据运行回归和 stdio 冒烟。验证已登录桌面应用时，单独运行 `node tests/smoke.test.js --live`。

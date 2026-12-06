@@ -61,7 +61,7 @@ function fixture() {
   const sourceRoot = path.join(root, 'Documents', 'source');
   fs.mkdirSync(sourceRoot, { recursive: true });
   const repository = path.join(__dirname, '..');
-  for (const file of ['scripts/auto-checkin.js', 'src/gateway/cdp.js', 'src/gateway/quota.js', 'package.json']) {
+  for (const file of ['scripts/auto-checkin.js', 'src/gateway/cdp.js', 'src/gateway/cdp-transport.js', 'src/gateway/cdp-scripts.js', 'src/gateway/quota.js', 'package.json']) {
     fs.mkdirSync(path.dirname(path.join(sourceRoot, file)), { recursive: true });
     fs.copyFileSync(path.join(repository, file), path.join(sourceRoot, file));
   }
