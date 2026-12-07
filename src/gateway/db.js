@@ -69,11 +69,11 @@ function recentSessionActivity(limit, includeQueue = false) {
        (SELECT count(*) FROM local_runtime_queue_items WHERE session_id = s.session_id AND status = 'queued') AS queued_items,
        (SELECT count(*) FROM local_runtime_message_rows WHERE session_id = s.session_id) AS msgs`
     : 'm.id AS last_id';
-  return query(
+  return module.exports.query(
     `SELECT s.session_id, s.title, s.status, s.updated_at_ms, s.error_message, ${summary},
             m.role AS last_role, m.created_at_ms AS last_ms,
             substr(json_extract(m.data_json, '$.msg_content'), 1, 200) AS last_text
-     FROM local_runtime_sessions s
+     from local_runtime_sessions s
      LEFT JOIN local_runtime_message_rows m ON m.session_id = s.session_id AND m.id = (
        SELECT id FROM local_runtime_message_rows WHERE session_id = s.session_id ORDER BY id DESC LIMIT 1
      )
