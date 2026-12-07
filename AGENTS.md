@@ -8,7 +8,7 @@
 
 ```sh
 npm run doctor       # 环境自检（不启动 MiniMax，不点击）
-npm test             # 真实 stdio 冒烟（刻意只调只读工具，用户使用 MiniMax 时可安全跑）
+npm test             # 隔离数据的真实 stdio 冒烟与合约测试
 npm run pack:npm     # 打 tarball 并校验内容（不发布）
 npm run pack:mcpb    # 打 .mcpb bundle 并解包验证能 require
 ```

@@ -4,12 +4,12 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { cdp } = require('./cdp');
 const { control } = require('./agent');
 const db = require('./db');
-const { requireFront } = require('./desktop');
+const { requireFront, requireCdp, checkStop } = require('./desktop');
 
 async function submit(detail, answers, ctx) {
   if (db.questionnaireDetail(detail.requestId)?.status !== 'pending') throw new Error('问卷已处理');
   requireFront();
-  if (!await cdp.isAvailable()) throw new Error('提交问卷需要 MiniMax CDP 已连接');
+  await requireCdp('提交问卷需要 MiniMax CDP 已连接');
   if (!detail.steps.length) throw new Error('这张卡片没有可提交的选项');
 
   const byStep = new Map(answers.map((answer) => [answer.stepId, answer]));
@@ -17,7 +17,7 @@ async function submit(detail, answers, ctx) {
     ...step,
     answer: byStep.get(step.stepId),
   }));
-  if (ctx?.shouldStop?.()) throw new Error('客户端已取消提交');
+  checkStop(ctx, '客户端已取消提交');
   requireFront();
   const action = await cdp.answerQuestion(detail.requestId, steps).catch(() => null);
   if (action?.ok === false) throw new Error(action.error);

@@ -1,16 +1,11 @@
 {
   "mcpServers": {
     "minimax-mcp": {
-      "command": "node",
-      "args": [
-        "/Users/jack/Documents/projects/minimax-mcp/mcp-server.js"
-      ],
+      "command": "minimax-mcp",
       "env": {
         "MINIMAX_PYTHON": "python3",
         "MINIMAX_SQLITE_BIN": "sqlite3"
       }
     }
-  },
-  "_note": "command 用的是 PATH 里的 node（需要 >=22）。如果客户端不继承 shell PATH，改成绝对路径，例如 /opt/homebrew/bin/node。",
-  "_tools": "通过 tools/list 发现 5 个工具。"
+  }
 }

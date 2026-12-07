@@ -1,0 +1,248 @@
+'use strict';
+/**
+ * watch-io.js — 主动巡检的策略持久化、状态读写、快照采集与事件/报告落盘。
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+const db = require('./db');
+const policyMod = require('./policy');
+
+const DIR = process.env.MINIMAX_MCP_HOME || path.join(os.homedir(), '.minimax-mcp');
+const STATE_FILE = path.join(DIR, 'watch-state.json');
+const EVENT_FILE = path.join(DIR, 'events.jsonl');
+const REPORT_FILE = path.join(DIR, 'report.md');
+const POLICY_FILE = path.join(DIR, 'policy.json');
+const MAX_EVENT_BYTES = 1024 * 1024;
+const EMIT_TTL_MS = 24 * 3600 * 1000;
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function stripNullish(obj) {
+  if (!isPlainObject(obj)) return {};
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null));
+}
+
+function readJsonObject(filePath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return isPlainObject(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function defaultParsePayload(result) {
+  try {
+    return JSON.parse(result.content[0].text);
+  } catch {
+    return null;
+  }
+}
+
+function ensureDir() {
+  fs.mkdirSync(DIR, { recursive: true });
+}
+
+function idleSeconds() {
+  try {
+    const out = execFileSync('ioreg', ['-c', 'IOHIDSystem'], {
+      encoding: 'utf8', timeout: 8000, maxBuffer: 4 * 1024 * 1024,
+    });
+    const m = out.match(/"HIDIdleTime"\s*=\s*(\d+)/);
+    return m ? Math.floor(Number(m[1]) / 1e9) : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadPolicy() {
+  return readJsonObject(POLICY_FILE);
+}
+
+function savePolicy(patch = {}) {
+  const current = loadPolicy();
+  const clean = stripNullish(patch);
+  const merged = { ...current, ...clean };
+  if (isPlainObject(patch.autoNudge)) {
+    merged.autoNudge = { ...stripNullish(current.autoNudge), ...stripNullish(patch.autoNudge) };
+  }
+  if (isPlainObject(patch.autoResume)) {
+    merged.autoResume = { ...stripNullish(current.autoResume), ...stripNullish(patch.autoResume) };
+  }
+  ensureDir();
+  fs.writeFileSync(POLICY_FILE, `${JSON.stringify(merged, null, 2)}\n`);
+  return merged;
+}
+
+function effectivePolicy(overrides = {}) {
+  const given = stripNullish(overrides);
+  const fromFile = stripNullish(loadPolicy());
+  return {
+    ...policyMod.DEFAULT_POLICY,
+    ...fromFile,
+    ...given,
+    autoNudge: {
+      ...policyMod.DEFAULT_POLICY.autoNudge,
+      ...stripNullish(fromFile.autoNudge),
+      ...stripNullish(given.autoNudge),
+    },
+    autoResume: {
+      ...policyMod.DEFAULT_POLICY.autoResume,
+      ...stripNullish(fromFile.autoResume),
+      ...stripNullish(given.autoResume),
+    },
+  };
+}
+
+function loadState() {
+  const raw = readJsonObject(STATE_FILE);
+  return {
+    version: 1,
+    ...raw,
+    lastTick: typeof raw.lastTick === 'number' ? raw.lastTick : 0,
+    sessions: isPlainObject(raw.sessions) ? raw.sessions : {},
+    emitted: isPlainObject(raw.emitted) ? raw.emitted : {},
+    lastRun: isPlainObject(raw.lastRun) ? raw.lastRun : null,
+  };
+}
+
+function saveState(state) {
+  try {
+    ensureDir();
+    fs.writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 1)}\n`);
+  } catch {
+    /* 状态写不进去不该让巡检失败 */
+  }
+}
+
+function snapshot() {
+  const map = new Map();
+  for (const r of db.recentSessionActivity(300)) {
+    map.set(r.session_id, {
+      sessionId: r.session_id,
+      title: r.title || '',
+      status: r.status,
+      updatedAtMs: Number(r.updated_at_ms || 0),
+      errorMessage: r.error_message || '',
+      lastId: r.last_id ? Number(r.last_id) : null,
+      lastRole: r.last_role || null,
+      lastMs: r.last_ms ? Number(r.last_ms) : null,
+      lastText: db.compactText(r.last_text, 160),
+    });
+  }
+  return map;
+}
+
+function writeReport(result, briefData) {
+  try {
+    ensureDir();
+    const lines = [
+      '# MiniMax 巡检报告',
+      '',
+      `生成时间：${result.at}　|　人已离开：${result.idleSeconds ?? '未知'} 秒　|　策略：${result.policy.mode} / 上限 ${result.policy.riskCeiling}`,
+      '',
+      `**${briefData.headline}**`,
+      '',
+    ];
+
+    if (result.needsHuman.length) {
+      lines.push('## 需要你处理');
+      for (const n of result.needsHuman) {
+        lines.push(`- ${n.title || n.sessionId}${n.risk ? `（风险 ${n.risk}）` : ''} — ${n.why || n.reason || ''}`);
+      }
+      lines.push('');
+    }
+    if (result.actions.length) {
+      lines.push('## 我自动做了');
+      for (const a of result.actions) {
+        lines.push(`- ${a.tool} ${a.planned ? '(仅计划)' : a.ok ? '✓' : '✗'} — ${a.why || ''}${a.verified !== undefined && a.verified !== null ? `（数据库核对：${a.verified}）` : ''}`);
+      }
+      lines.push('');
+    }
+    if (result.events.length) {
+      lines.push('## 本轮变化');
+      for (const e of result.events) {
+        lines.push(`- \`${e.type}\` ${e.title || ''} — ${(e.detail || '').slice(0, 120)}`);
+      }
+      lines.push('');
+    }
+    if (briefData.items.length) {
+      lines.push('## 全量待办（按优先级）');
+      for (const it of briefData.items) {
+        lines.push(`- [${it.kind}] ${it.title} — ${it.why}`);
+      }
+      lines.push('');
+    }
+    fs.writeFileSync(REPORT_FILE, `${lines.join('\n')}\n`);
+  } catch {
+    /* 报告写不进去不影响巡检 */
+  }
+}
+
+function appendEvents(list) {
+  if (!list.length) return;
+  try {
+    ensureDir();
+    try {
+      if (fs.statSync(EVENT_FILE).size > MAX_EVENT_BYTES) fs.renameSync(EVENT_FILE, `${EVENT_FILE}.1`);
+    } catch { /* 首次写 */ }
+    fs.appendFileSync(EVENT_FILE, `${list.map((e) => JSON.stringify(e)).join('\n')}\n`);
+  } catch {
+    /* 事件写不进去不影响巡检 */
+  }
+}
+
+function readEvents(since, limit = 50) {
+  let cutoff = null;
+  if (since !== undefined && since !== null && since !== '') {
+    const t = typeof since === 'number' ? since : Date.parse(String(since));
+    if (Number.isNaN(t)) {
+      throw new Error(`since 不是合法时间：${JSON.stringify(since)}；用 ISO 时间或毫秒时间戳`);
+    }
+    cutoff = t;
+  }
+
+  let rows = [];
+  try {
+    const text = fs.readFileSync(EVENT_FILE, 'utf8');
+    rows = text.trim().split('\n').filter(Boolean).map((l) => db.safeParse(l)).filter(Boolean);
+  } catch {
+    return { events: [], count: 0, total: 0 };
+  }
+
+  const filtered = cutoff === null ? rows : rows.filter((e) => Date.parse(e.at) >= cutoff);
+  return { events: filtered.slice(-limit), count: filtered.length, total: rows.length };
+}
+
+function pruneEmitted(emitted, now) {
+  const out = {};
+  for (const [k, ts] of Object.entries(emitted)) {
+    if (now - Number(ts) < EMIT_TTL_MS) out[k] = ts;
+  }
+  return out;
+}
+
+module.exports = {
+  STATE_FILE,
+  EVENT_FILE,
+  REPORT_FILE,
+  POLICY_FILE,
+  defaultParsePayload,
+  idleSeconds,
+  loadPolicy,
+  savePolicy,
+  effectivePolicy,
+  loadState,
+  saveState,
+  snapshot,
+  writeReport,
+  appendEvents,
+  readEvents,
+  pruneEmitted,
+};

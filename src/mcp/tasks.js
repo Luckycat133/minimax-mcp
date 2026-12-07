@@ -15,18 +15,21 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { isPlainObject } = require('./validate');
 
 const STORE_PATH = path.join(
   process.env.MINIMAX_MCP_HOME || path.join(os.homedir(), '.minimax-mcp'),
   'tasks.json'
 );
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'canceled']);
+
+const isTaskRecord = isPlainObject;
 
 /** working → completed | failed | canceled */
 function load() {
   try {
-    const raw = fs.readFileSync(STORE_PATH, 'utf8');
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    const parsed = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
+    return isPlainObject(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -37,6 +40,12 @@ function save(tasks) {
   const tmp = `${STORE_PATH}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(tasks, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(tmp, STORE_PATH);
+}
+
+function readOwnRecord(store, taskId) {
+  if (typeof taskId !== 'string' || !taskId || !Object.hasOwn(store, taskId)) return null;
+  const record = store[taskId];
+  return isTaskRecord(record) ? record : null;
 }
 
 function create(meta = {}) {
@@ -60,18 +69,30 @@ function create(meta = {}) {
 }
 
 function get(taskId) {
-  return load()[taskId] || null;
+  return readOwnRecord(load(), taskId);
 }
 
 function list(limit = 50) {
+  const max = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 500) : 50;
   return Object.values(load())
-    .sort((a, b) => b.createdAt - a.createdAt)
-    .slice(0, limit);
+    .filter(isTaskRecord)
+    .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
+    .slice(0, max);
+}
+
+// Poll every active task with valid identifiers; public newest-first pagination must not hide older work.
+function listWorking() {
+  return Object.values(load()).filter(
+    (task) => isTaskRecord(task) &&
+      task.status === 'working' &&
+      typeof task.taskId === 'string' && task.taskId.length > 0 &&
+      typeof task.sessionId === 'string' && task.sessionId.length > 0
+  );
 }
 
 function update(taskId, patch) {
   const tasks = load();
-  const t = tasks[taskId];
+  const t = readOwnRecord(tasks, taskId);
   if (!t) return null;
   Object.assign(t, patch, { updatedAt: Date.now() });
   save(tasks);
@@ -81,7 +102,7 @@ function update(taskId, patch) {
 function cancel(taskId) {
   const t = get(taskId);
   if (!t) return null;
-  if (t.status === 'completed' || t.status === 'failed' || t.status === 'canceled') return t;
+  if (TERMINAL_STATUSES.has(t.status)) return t;
   return update(taskId, { status: 'canceled', statusMessage: '已取消' });
 }
 
@@ -91,9 +112,8 @@ function prune(retainHours = 72) {
   const cutoff = Date.now() - retainHours * 3600 * 1000;
   let removed = 0;
   for (const [id, t] of Object.entries(tasks)) {
-    // 用 <= ：retainHours=0 的含义是"连刚结束的也清掉"，严格小于会把同一毫秒内
-    // 结束的任务漏下（测试里就撞到过）
-    if (t.status !== 'working' && t.updatedAt <= cutoff) {
+    // 用 <= ：retainHours=0 的含义是"连刚结束的也清掉"，严格小于会把同一毫秒内结束的任务漏下
+    if (isTaskRecord(t) && TERMINAL_STATUSES.has(t.status) && typeof t.updatedAt === 'number' && t.updatedAt <= cutoff) {
       delete tasks[id];
       removed += 1;
     }
@@ -102,4 +122,4 @@ function prune(retainHours = 72) {
   return removed;
 }
 
-module.exports = { STORE_PATH, create, get, list, update, cancel, prune };
+module.exports = { STORE_PATH, create, get, list, listWorking, update, cancel, prune };

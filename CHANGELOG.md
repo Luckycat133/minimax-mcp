@@ -6,27 +6,70 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-06
+
 ### Added
 
+- 新增签到运行目录准备/安装脚本：独立最小 CommonJS 运行包、来源 hash 与指向非 Documents 目录的 plist；默认只准备，显式加载也不停止已加载任务，失败保留旧定义。npm/MCPB 分发包含签到脚本与安装入口。
 - 恢复只读 SQLite 的全自动断点续传引擎（`src/gateway/resume.js`、`policy.decideResume`）并重新接入 `watch.tick` 后台守护：严格过滤子代理与超龄历史会话，优先尊重客户端原生 `local_runtime_v2_session_auto_resume`（默认等待重置后 `45s` 缓冲），仅在原生未拉起时经由真实 `minimax_agent` / `minimax_bot` 与审计链路自动续传。
-- 升级 `scripts/async-watcher.js` 为全自动任务完成监听器：遇到 `2056` / Token Plan 限流时不再报错早退，自动静默跨重置等待并按需触发断点续传兜底，直至会话真正进入 `idle`（或出现问卷/非限流真报错）才唤醒上层。
+- 升级 `scripts/async-watcher.js` 为可选完成监听器：遇到 `2056` / Token Plan 限流时可静默等待原生恢复，默认只观察，显式启用后才根据会话适用额度触发兜底，直至完成、问卷或非限流错误返回回调。
 - 写操作前增加同步脱敏审计准入机制：本地审计目录不可用时阻断执行并返回 `AUDIT_UNAVAILABLE` 与 `executed:false`；新增 `npm run test:audit` 与 `npm run test:mcp` 隔离回归测试及 R6 验收记录（[docs/audit-r6-acceptance-2026-11-15.md](docs/audit-r6-acceptance-2026-11-15.md)）。
 - 拆分 `src/gateway/agent.js`、`src/gateway/desktop.js`、`src/gateway/questions.js` 模块并移除遗留的 `cua.js`。
 
 ### Changed
 
-- 升级 `minimax_watch` 策略 schema 与 `minimax_status.wakeup` / `brief.quota_error` / `SKILL.md` 指引至基于 `async-watcher` 与后台 `watch` 的无感全自动完成回调流程。
+- 保留 `minimax_watch` 策略 schema 与可选后台恢复能力；`minimax_status.wakeup` / `brief.quota_error` / `SKILL.md` 不再引导重复派工或额外定时观察。
 
 - 会话历史读取与采样默认按 4000 个 Unicode 字符截断，返回 `contentTruncated`/`thinkingTruncated` 与原文长度，支持通过 `maxChars: 0` 按单条取回全文。
 - 审计日志收紧为元数据白名单（不落盘正文、查询词、凭据或问卷内容）并限制目录与日志权限。
 
 ### Fixed
 
+- Headless 签到 GET/POST 与响应体读取各受请求 deadline 约束，默认 10 秒；保留已签免领和 CDP 备用通道。网络超时不冒充修复 JS 执行前 Node bootstrap 阻塞。
+- 额度查询优先使用当前本地账号的官方只读接口，明确区分五小时、周额度与未知状态；修正没有 UI 限额横幅便报告额度恢复的误判。接口容量占位值不再作为绝对额度依据。
+- 自动恢复兜底仅在该会话适用额度已确认可用时发送；可选任务监听器默认只观察，显式 `--auto-resume` 才启用兜底发送。保留原生恢复与既有可选守护能力，不启停用户的任务或服务。
+- `minimax_status` 不再无条件宣称自动恢复已开启或指示创建额外定时任务；报告只读原生计划条数，Skill 明确派工后的自主执行、一次派发和用户暂停边界。
+- 账户 general 额度与会话适用窗口分离；只有明确的模型和 M Plan 官方套餐事实才采用相应窗口，旧 Plus/缺失事实保持 unknown，避免将五小时限制误用于 M4。
+
 - 将 `.agents/skills/minimax-mcp` 从残缺副本修复为指向 `../../skills/minimax-mcp` 的符号链接，确保 `references/mcp-surface.md` 等配套资产可正常解析。
 
 ### Docs
 
 - 同步 `README.md`、`llms.txt`、`llms-full.txt` 与 Skill 文档至五工具面、全文取回流程与审计准入说明。
+
+## [0.3.5] - 2026-12-02
+
+- 跳过并保留损坏或未知状态的历史任务记录，避免空记录阻断健康任务的轮询或被清理误删。
+
+- 后台 Tasks 轮询独立读取全部活动任务，不再被公开列表的最近 50 条分页遮蔽。
+- 单个任务查询或保存失败时保留原状态并在下轮重试；清理失败不会终止 stdio，只有保存成功才通知完成。
+
+## [0.3.4] - 2026-12-01
+
+### Fixed
+
+- 历史读取与会话采样未请求思考内容时，SQL 不再提取及序列化 `thinking_content`，避免隐藏的大字段耗尽 sqlite3 stdout 缓冲；保留分页、Unicode 截断及显式思考内容请求合同。
+- 新增真实 MCP stdio 与隔离 SQLite 回归，验证 34 MiB 未请求思考内容不会导致 `ENOBUFS`。显式请求的超大字段仍受现有传输上限限制。
+
+## [0.3.3] - 2026-11-29
+
+### Fixed
+
+- MCPB 清单将服务器类型修正为 `node`，声明支持 macOS，并从 npm 包读取启动入口和 Node.js 版本要求，让桌面客户端能识别并启动扩展。
+
+## [0.3.2] - 2026-11-29
+
+### Fixed
+
+- npm 包和 MCPB 一并分发 stdio 单次调用脚本及其客户端。Skill 和 MCP 客户端示例支持从源码或安装包运行。
+- MCPB 以 npm 包的文件清单为基础，两个格式均包含运行时脚本与环境自检入口。
+
+## [0.3.1] - 2026-11-29
+
+### Fixed
+
+- 默认 stdio 冒烟与边界测试使用临时 SQLite 数据库和本机测试替身。已登录应用的只读集成检查可通过 `node tests/smoke.test.js --live` 运行。
+- MCPB 包含运行时使用的 Swift OCR 文件。npm 和 MCPB 构建分别校验自己的临时包，并在成功后更新对应产物。
 
 ## [0.3.0] - 2026-11-13
 

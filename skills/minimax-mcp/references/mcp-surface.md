@@ -4,7 +4,13 @@
 
 ## 运行状态
 
-`minimax_status({})` 返回 `app`、`cdp`、数据库状态和 `attention` 摘要。传 `includeBrief:false` 可跳过摘要。CDP 能读到额度时，`quota` 会提供限制状态及可用的重置时间（`resetAtMs`）和剩余秒数（`waitSeconds`）。检测到额度受限时，返回体还会附带 `wakeup`（`shouldSchedule`、`wakeAfterSeconds`、`wakeAt`、`instruction`），调用方应据此给自己设一次性定时唤醒（不要让用户手动提醒）；醒来确认 `quota.isLimited === false` 后，Bot 对话通过 `minimax_bot` 的 `action:"resume"` 续传暂挂消息，原生会话通过 `minimax_agent` 向原 `sessionId` 续发指令继续任务。
+`minimax_status({})` 返回 `app`、`cdp`、数据库状态和 `attention` 摘要。传 `includeBrief:false` 可跳过摘要。额度优先读取本机登录账号的官方只读接口，CDP 在线时可用界面证据降级。多个有效本地账号无法确定身份时不擅自挑第一个；接口失败且界面也无明确证据时返回未知。
+
+`quota.isLimited` 为 `true` / `false` / `null`，分别表示有受限证据、已确认该额度范围可用、未知。`source`、`observedAtMs` 标明来源与观测时间；`scope:"general"` 是账户通用文本额度，不能代替每个模型的适用规则。`windows.fiveHour` 与 `windows.weekly` 分开报告剩余百分比、`available/limited/unlimited/unknown` 和各自重置时间。顶层 `fiveHourRemainingPct` / `weeklyRemainingPct` 保留数字兼容字段；非数字状态为 `null`。`resetAtMs` / `waitSeconds` 指向所有已知阻断窗口恢复的最晚时间；缺少任一阻断窗口的重置时间时不猜测。旧接口容量的 `0/-1` 占位值不用于推算套餐容量或实际扣费。
+
+`recovery.nativePendingPlans` 是只读运行库中观察到的原生恢复计划条数，不证明后台服务运行。兼容字段 `wakeup` 只作说明，`shouldSchedule:false`，不要求调用方创建额外定时任务、重复派工或发送“继续”。2056 不等于周额度耗尽；用户暂停优先于既有恢复策略。仅维护工具不恢复 Bot、定时器或 LaunchAgent。
+
+账户 `general.isLimited` 不作为所有会话的统一恢复门槛。兜底恢复逐个核对会话模型和 `quota.plan` 中官方会员字段；只有明确 `subscription_type` 标识 M Plan 且档位已知时才采用 2026-12-06 [官方窗口规则](https://platform.minimax.cn/docs/m-plan/usage-rules)：M4 仅周，Scale 的文本模型仅周，Go/Explore/Build 的其他文本模型双窗口。旧 Token Plan Plus/Max/Ultra [保留原权益](https://platform.minimax.cn/docs/m-plan/token-plan-notice)，不能从它们推断新规则。模型、套餐或适用性缺失时返回会话 eligibility unknown，不宣称会话不可用，也不发送兜底请求。已有原生恢复保持由客户端管理。
 
 ## 会话检索
 

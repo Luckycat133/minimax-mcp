@@ -1,24 +1,15 @@
 'use strict';
 /**
  * questionnaire.test.js — 问卷答案规范化与校验的纯逻辑测试。
- * 不碰屏幕、不碰数据库，只测规则。这些规则错了会导致"点了半天什么都没选中"。
  */
 
 const assert = require('node:assert');
 const path = require('node:path');
+const { createSuite } = require('./helpers/check-runner');
 
 const ROOT = path.join(__dirname, '..');
 const qn = require(path.join(ROOT, 'src/mcp/questionnaire'));
-
-const results = [];
-function check(name, fn) {
-  try {
-    fn();
-    results.push({ name, pass: true });
-  } catch (err) {
-    results.push({ name, pass: false, detail: err.message });
-  }
-}
+const { check, run } = createSuite();
 
 const detail = {
   requestId: 'ask_test',
@@ -129,7 +120,6 @@ check('reply_payload 结构与真实历史数据一致', () => {
   assert.strictEqual(a.stepId, 'path');
   assert.deepStrictEqual(a.selectedOptionIds, ['p1']);
   assert.strictEqual(a.selectedOther, false);
-  // 没选其他时不该出现 otherText 字段
   assert.ok(!('otherText' in a));
 });
 
@@ -164,9 +154,4 @@ check('fromSuggestion 能直接喂回 normalizeSelections', () => {
   assert.deepStrictEqual(r.answers[0].optionIds, ['p1']);
 });
 
-const failed = results.filter((r) => !r.pass);
-for (const r of results) {
-  console.log(`${r.pass ? '[OK]  ' : '[FAIL]'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
-}
-console.log(`\n${results.length - failed.length}/${results.length} 通过`);
-process.exit(failed.length ? 1 : 0);
+run();

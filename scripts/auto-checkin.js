@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 /**
- * auto-checkin.js — MiniMax Code 100% 全自动每日签到引擎
+ * auto-checkin.js — MiniMax Code 每日签到
  *
  * 双通道高可用架构：
- * 1. 【首选 Headless API 通道】：直接读取本地 ~/.minimax 凭证，无视客户端是否启动，200ms 纯后台静默完成。
+ * 1. 【首选 Headless API 通道】：读取本地 ~/.minimax 凭证，无需客户端启动。
  * 2. 【备选 CDP 客户端通道】：若本地凭证过期，自动切换至 CDP 实时环境借用活跃会话完成签到。
  *
- * 保证：
- * - MiniMax Code 关闭状态下依然全自动按时签到
- * - 电脑断网恢复、开机、盒盖唤醒后自动补签
- * - 严格幂等，今日已签绝不重复请求
+ * 安装日程负责启动；真实成功以服务端回执为准。网络超时只约束 JS 启动后的
+ * GET/POST 请求，不能修复 Node 启动前读取 Documents/package.json 的阻塞。
  */
 
 'use strict';
@@ -58,6 +56,15 @@ function getLocalAccessToken() {
  * 通道 1：Headless API 直接交互（无需运行 MiniMax Code）
  */
 async function checkinViaHeadless(token, options = {}) {
+  const fetchImpl = options.fetchImpl || fetch;
+  const logFn = options.logFn || log;
+  const timeoutMs = options.timeoutMs ?? 10000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error('timeoutMs must be a positive integer');
+  const requestJson = async (url, init) => {
+    const response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
+    return response.json();
+  };
   const headers = {
     'Authorization': `Bearer ${token}`,
     'token': token,
@@ -67,11 +74,7 @@ async function checkinViaHeadless(token, options = {}) {
 
   // 1. 获取签到状态
   const statusUrl = `${BASE_URL}/minimax-cloud/api/v1/signin/status?timezone_id=${encodeURIComponent(TIMEZONE)}`;
-  const statusRes = await fetch(statusUrl, { headers });
-  if (!statusRes.ok) {
-    throw new Error(`HTTP ${statusRes.status} ${statusRes.statusText}`);
-  }
-  const statusJson = await statusRes.json();
+  const statusJson = await requestJson(statusUrl, { headers });
   if (statusJson.base_resp && statusJson.base_resp.status_code !== 0) {
     throw new Error(statusJson.base_resp.status_msg || '获取签到状态接口返回错误');
   }
@@ -85,26 +88,22 @@ async function checkinViaHeadless(token, options = {}) {
   const isClaimable = today ? today.status === 2 : false;
 
   if (options.statusOnly) {
-    log(`【签到查询 (Headless)】第 ${dayNo} 天，今日状态: ${isClaimed ? '已签到' : isClaimable ? '待签到' : '不可签'}，积分: ${points}`);
+    logFn(`【签到查询 (Headless)】第 ${dayNo} 天，今日状态: ${isClaimed ? '已签到' : isClaimable ? '待签到' : '不可签'}，积分: ${points}`);
     return { ok: true, via: 'headless', dayNo, points, claimed: isClaimed, claimable: isClaimable, days };
   }
 
   if (isClaimed) {
-    log(`【今日已签 (Headless)】第 ${dayNo} 天已完成打卡，奖励已入账 (+${points} 积分)`);
+    logFn(`【今日已签 (Headless)】第 ${dayNo} 天已完成打卡，奖励已入账 (+${points} 积分)`);
     return { ok: true, via: 'headless', action: 'already_claimed', dayNo, points };
   }
 
   // 2. 执行签到领取
   const claimUrl = `${BASE_URL}/minimax-cloud/api/v1/signin/claim?timezone_id=${encodeURIComponent(TIMEZONE)}`;
-  const claimRes = await fetch(claimUrl, {
+  const claimJson = await requestJson(claimUrl, {
     method: 'POST',
     headers,
     body: JSON.stringify({ timezone_id: TIMEZONE }),
   });
-  if (!claimRes.ok) {
-    throw new Error(`HTTP ${claimRes.status} ${claimRes.statusText}`);
-  }
-  const claimJson = await claimRes.json();
   if (claimJson.base_resp && claimJson.base_resp.status_code !== 0) {
     throw new Error(claimJson.base_resp.status_msg || '签到领取接口返回错误');
   }
@@ -112,7 +111,7 @@ async function checkinViaHeadless(token, options = {}) {
   const claimData = claimJson.data || {};
   const earned = claimData.points || points;
   const curDay = claimData.day_no || dayNo;
-  log(`【签到成功 (Headless)】成功领取第 ${curDay} 天奖励 +${earned} 积分！`);
+  logFn(`【签到成功 (Headless)】成功领取第 ${curDay} 天奖励 +${earned} 积分！`);
   return { ok: true, via: 'headless', action: 'claimed', dayNo: curDay, points: earned, claimId: claimData.claim_id };
 }
 
@@ -194,4 +193,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runCheckin };
+module.exports = { runCheckin, checkinViaHeadless };
