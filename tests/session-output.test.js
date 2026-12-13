@@ -50,6 +50,8 @@ async function main() {
     assert.equal(full.messages[0].content, long);
     assert.equal(full.messages[0].thinking, thinking);
     assert.equal(full.messages[0].contentTruncated, undefined);
+    // Older sqlite3 CLIs narrow substr's length to a signed 32-bit integer.
+    assert.deepEqual(await call({ sessionId: sid, limit: 1, before: 3, maxChars: 2 ** 32, includeThinking: true }), full);
     const preview = await call({ sessionId: sid, limit: 1, before: 3, maxChars: 7, includeThinking: true });
     assert.equal(preview.messages[0].content, [...long].slice(0, 7).join(''));
     assert.equal(preview.messages[0].thinking, [...thinking].slice(0, 7).join(''));
@@ -96,6 +98,31 @@ async function main() {
     // Explicitly requested thinking still uses the existing full/preview contracts.
     assert.deepEqual(await call({ sessionId: sid, limit: 1, before: 3, maxChars: 0, includeThinking: true }), full);
     assert.deepEqual(await call({ sessionId: sid, limit: 1, before: 3, maxChars: 7, includeThinking: true }), preview);
+    // Only the requested prefixes, not the original fields or the pagination
+    // lookahead, may enter sqlite3's stdout buffer.
+    const withThinking = await call({ sessionId: sid, limit: 1, maxChars: 2, includeThinking: true });
+    assert.equal(withThinking.messages[0].thinking, 'xx');
+    assert.equal(withThinking.messages[0].thinkingChars, hiddenThinkingBytes);
+    assert.equal(withThinking.messages[0].thinkingTruncated, true);
+    execFileSync('sqlite3', [dbPath,
+      "update local_runtime_message_rows set data_json = json_set(data_json, '$.msg_content', " +
+      "'文🙂' || hex(zeroblob(17 * 1024 * 1024))) where id = 3",
+    ]);
+    assert.deepEqual(await call({ sessionId: sid, limit: 1, maxChars: 0 }), {
+      ...newest, messages: [fullPage.messages[3]],
+    });
+    const defaultPreview = await call({ sessionId: sid, limit: 1, before: 4 });
+    assert.equal(defaultPreview.messages[0].content, '文🙂' + '0'.repeat(3998));
+    const previous = await call({ sessionId: sid, limit: 1, before: 4, maxChars: 2 });
+    assert.equal(previous.hasMore, true);
+    assert.equal(previous.oldestId, 3);
+    assert.equal(previous.messages[0].content, '文🙂');
+    assert.equal(previous.messages[0].contentChars, 2 + 34 * 1024 * 1024);
+    assert.equal(previous.messages[0].contentTruncated, true);
+    const sampled = await call({ limit: 1, perSession: 2, maxChars: 2 });
+    assert.deepEqual(sampled.sessions[0].latest[0], previous.messages[0]);
+    const empty = await call({ sessionId: sid, limit: 1, before: 1 });
+    assert.deepEqual(empty, { sessionId: sid, returned: 0, oldestId: null, hasMore: false, messages: [] });
     console.log(JSON.stringify({ passed: true, fixture: '4 mixed Unicode messages',
       fullBytes: Buffer.byteLength(JSON.stringify(fullPage)), defaultBytes: Buffer.byteLength(JSON.stringify(page)),
       hiddenThinkingBytes, hiddenThinkingResponseBytes: Buffer.byteLength(JSON.stringify(hiddenThinkingPage)),

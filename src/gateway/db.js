@@ -123,17 +123,23 @@ function readSession(sessionArg, limit = 30, includeThinking = false, before = n
   return readSessionMessages(sid, limit, includeThinking, before, maxChars);
 }
 
-function limitMessageText(message, field, maxChars) {
+// Bound text before the sqlite3 CLI serializes it. SQLite's length/substr on
+// text count Unicode code points, so the preview cannot split a surrogate pair.
+function messageTextColumn(path, field, preview) {
+  const value = `json_extract(data_json, '$.${path}')`;
+  if (!preview) return `${value} AS ${field}`;
+  return `CASE WHEN typeof(${value}) = 'text' THEN substr(${value}, 1, ?) ELSE ${value} END AS ${field},
+          length(${value}) AS ${field}Chars`;
+}
+
+function markMessagePreview(message, row, field, maxChars) {
   const text = message[field];
-  if (!maxChars || typeof text !== 'string' || text.length <= maxChars) return;
-  let chars = 0;
-  let end = 0;
-  for (const char of text) {
-    chars += 1;
-    if (chars <= maxChars) end += char.length;
-  }
+  if (!maxChars || typeof text !== 'string') return;
+  // Numeric JSON content is stringified by JS, not by SQLite.
+  const projected = typeof row[field] === 'string';
+  const chars = projected ? row[field + 'Chars'] : text.length;
   if (chars <= maxChars) return;
-  message[field] = text.slice(0, end);
+  if (!projected) message[field] = text.slice(0, maxChars);
   message[field + 'Chars'] = chars;
   message[field + 'Truncated'] = true;
 }
@@ -141,19 +147,28 @@ function limitMessageText(message, field, maxChars) {
 function readSessionMessages(sid, limit, includeThinking = false, before = null, maxChars = 0) {
   const withThinking = includeThinking === true;
   const useBefore = Number.isFinite(Number(before)) && Number(before) > 0;
+  const params = useBefore ? [sid, Number(before), limit + 1] : [sid, limit + 1];
+  const columns = [messageTextColumn('msg_content', 'content', maxChars)];
+  if (withThinking) columns.push(messageTextColumn('thinking_content', 'thinking', maxChars));
+  // Older SQLite versions take a signed 32-bit length; larger values can wrap to zero.
+  if (maxChars) params.push(...columns.map(() => Math.min(maxChars, 0x7fffffff)));
+
+  // Probe for another page with IDs only, within this same read snapshot.
+  // Never fetch an extra message's payload just to compute hasMore.
   const rows = query(
-    "select id, role, created_at_ms, " +
-    "json_extract(data_json,'$.msg_content') as content, " +
-    (withThinking ? "json_extract(data_json,'$.thinking_content') as thinking, " : '') +
-    "json_extract(data_json,'$.tool_calls') as toolCalls " +
-    "from local_runtime_message_rows where session_id=? " +
-    (useBefore ? 'and id < ? ' : '') +
-    "order by id desc limit ?",
-    useBefore ? [sid, Number(before), limit + 1] : [sid, limit + 1]
+    `WITH page AS (
+       SELECT id FROM local_runtime_message_rows WHERE session_id = ?
+       ${useBefore ? 'AND id < ?' : ''} ORDER BY id DESC LIMIT ?
+     )
+     SELECT id, role, created_at_ms, (SELECT count(*) FROM page) AS pageSize,
+            ${columns.join(', ')}, json_extract(data_json, '$.tool_calls') AS toolCalls
+     FROM local_runtime_message_rows WHERE session_id = ?
+       AND id IN (SELECT id FROM page ORDER BY id DESC LIMIT ?)
+     ORDER BY id`,
+    [...params, sid, limit]
   );
-  const hasMore = rows.length > limit;
-  if (hasMore) rows.pop();
-  const messages = rows.reverse().map((r) => {
+  const hasMore = rows.length > 0 && rows[0].pageSize > limit;
+  const messages = rows.map((r) => {
     const m = {
       id: Number(r.id),
       role: r.role,
@@ -165,8 +180,8 @@ function readSessionMessages(sid, limit, includeThinking = false, before = null,
       m.tools = calls.map((c) => c?.tool_name).filter(Boolean);
     }
     if (withThinking && r.thinking) m.thinking = r.thinking;
-    limitMessageText(m, 'content', maxChars);
-    limitMessageText(m, 'thinking', maxChars);
+    markMessagePreview(m, r, 'content', maxChars);
+    markMessagePreview(m, r, 'thinking', maxChars);
     return m;
   });
   return {
