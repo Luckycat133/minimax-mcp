@@ -23,12 +23,8 @@ npm run pack:mcpb    # 打 .mcpb bundle 并解包验证能 require
 4. **增删工具同步清单**：同步更新 `src/mcp/tools.js`、`skills/minimax-mcp/references/mcp-tool-contracts.json`、`glama.json`（tools 计数）及 `tests/smoke.test.js`。
 5. **契约版本与协议版本分离**：`CONTRACT_VERSION`（工具面版本）与 MCP 协议修订号不要混用。
 
-## 高危踩坑警告（均已修，勿回退）
-
-- **前台与焦点窗口**：判断前台必须用 `lsappinfo front` → `lsappinfo info <ASN>`（浮动 `NSPanel` 永远在最上层，不能看最上层窗口）；窗口枚举用 `kCGWindowListOptionAll` + `open -a`（`OnScreenOnly` 会漏最小化/跨 Space 窗口）；取焦点窗口必须按目标 App 的 PID 查 `AXFocusedWindow`（否则 MCP 宿主在前台时会误点宿主）；主窗口宽度阈值保持 `320`（非 `800`）。
-- **SQLite 与截图坐标**：`sqlite3` CLI 不收绑定参数且占位符替换须避开单引号字面量；`screencapture -R` 按屏幕点计坐标（切勿重复乘 backing scale，换 Retina 机需复测）；`at` 坐标必须先校验非 NaN。
-- **OCR（macOS Vision）**：侧栏与顶栏会出现同名标题，必须用 `pickLeftmostColumn` 取最左列最上方；`prefix` 模式严禁兜底到 `contains`（点错按钮比找不到更危险）；Vision y 轴向上须用 `1 - bbox.maxY`；长锚点跨行由 `findByAnchor` 逐级缩短重试。
-- **问卷与打包**：`src/mcp/questionnaire.js` 同时兼容 `optionIds`/`selectedOptionIds`，未知 ID 必须显式报错不静默忽略；构建脚本拷 `.py` 必须用 shell `cp`（先 `mkdir -p`，宿主 `fs.copyFileSync` 会以 `CODEBUDDY_BROKER_DENY` 拒 `.py`）；`dist/` 保持在 `.gitignore` 且排除在 `npm pack` 外。
+## 回归边界
+- 修改窗口、SQLite、坐标、OCR、问卷或打包前，先读[回归清单](docs/design-and-pitfalls.md#回归清单)。前台按目标 PID 校验，禁宽松匹配或盲点。问卷拒绝未知 ID。
 - **launchd 安装与自动化能力保留**：沙箱下 `launchctl bootstrap` 可能报 `Input/output error`，安装脚本失败时必须保持旧任务原样，绝不能停旧装新失败。重构或清理仓库时**严禁删除或静默失活** `scripts/auto-checkin.js`（每日自动签到）与 `scripts/async-watcher.js` / `scripts/watch-tick.js`（`com.minimax-mcp.watch` 全自动断点续传与完成回调）。
 
 ## 深入参考（按需读取，1 跳指针）

@@ -108,3 +108,10 @@ MiniMax 太能干——我发完消息 400ms 内按 Esc，它照样把回复补�
 ### 测试隔离
 `watch` / `audit` / `tasks` 三个模块的数据目录现在支持 `MINIMAX_MCP_HOME` 环境变量。
 `edge.test.js` 会把它指到临时目录——否则跑一次测试就会往真实 `events.jsonl` 里写假事件。
+
+## 回归清单
+
+- **前台与焦点窗口**：判断前台必须用 `lsappinfo front` → `lsappinfo info <ASN>`（浮动 `NSPanel` 永远在最上层，不能看最上层窗口）；窗口枚举用 `kCGWindowListOptionAll` + `open -a`（`OnScreenOnly` 会漏最小化/跨 Space 窗口）；取焦点窗口必须按目标 App 的 PID 查 `AXFocusedWindow`（否则 MCP 宿主在前台时会误点宿主）；主窗口宽度阈值保持 `320`（非 `800`）。
+- **SQLite 与截图坐标**：`sqlite3` CLI 不收绑定参数且占位符替换须避开单引号字面量；`screencapture -R` 按屏幕点计坐标（切勿重复乘 backing scale，换 Retina 机需复测）；`at` 坐标必须先校验非 NaN。
+- **OCR（macOS Vision）**：侧栏与顶栏会出现同名标题，必须用 `pickLeftmostColumn` 取最左列最上方；`prefix` 模式严禁兜底到 `contains`（点错按钮比找不到更危险）；Vision y 轴向上须用 `1 - bbox.maxY`；长锚点跨行由 `findByAnchor` 逐级缩短重试。
+- **问卷与打包**：`src/mcp/questionnaire.js` 同时兼容 `optionIds`/`selectedOptionIds`，未知 ID 必须显式报错不静默忽略；构建脚本拷 `.py` 必须用 shell `cp`（先 `mkdir -p`，宿主 `fs.copyFileSync` 会以 `CODEBUDDY_BROKER_DENY` 拒 `.py`）；`dist/` 保持在 `.gitignore` 且排除在 `npm pack` 外。
