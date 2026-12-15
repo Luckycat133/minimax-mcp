@@ -76,7 +76,13 @@ function checkResult(sessionId, afterMessageId) {
           select max(u.id) from local_runtime_message_rows u
           where u.session_id = t.session_id and u.role = 'user' and u.id <= (select id from latest)
         ), 0))
-        and trim(coalesce(json_extract(m.data_json,'$.msg_content'), '')) <> ''
+        -- JSON numbers, booleans and containers would otherwise become apparent text.
+        and json_type(m.data_json,'$.msg_content') = 'text'
+        -- Match String.trim() before LIMIT 1 so a blank trailer cannot hide a reply.
+        and trim(json_extract(m.data_json,'$.msg_content'), char(
+          9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
+          8232,8233,8239,8287,12288,65279
+        )) <> ''
       order by m.id desc limit 1
     )
     select s.status, s.error_message, ${turnStatus} as turnStatus,

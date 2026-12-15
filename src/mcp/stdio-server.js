@@ -60,10 +60,15 @@ function startTaskPoller() {
     for (const t of tasks.listWorking()) {
       try {
         const r = db.checkResult(t.sessionId, t.afterMessageId || 0);
-        if (!r.done && !r.aborted) continue;
-        const status = r.aborted ? 'canceled' : 'completed';
-        const statusMessage = r.aborted ? 'MiniMax 轮次已停止' : 'MiniMax 已跑完';
-        const saved = tasks.update(t.taskId, { status, statusMessage, result: r.best?.text ?? null });
+        // A later user message closes this reply window. Idle alone can still recover.
+        if (!r.done && !r.aborted && !r.superseded) continue;
+        const status = r.aborted ? 'canceled' : r.superseded ? 'failed' : 'completed';
+        const statusMessage = r.aborted ? 'MiniMax 轮次已停止'
+          : r.superseded ? '会话已进入下一轮，本轮没有可确认的助手回复' : 'MiniMax 已跑完';
+        const saved = tasks.update(t.taskId, {
+          status, statusMessage, result: r.best?.text ?? null,
+          ...(r.superseded ? { error: statusMessage } : {}),
+        });
         if (saved) emit('notifications/tasks/status', { taskId: t.taskId, status, statusMessage });
       } catch {
         // A transient database/storage failure is not a task outcome. Keep the

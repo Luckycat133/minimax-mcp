@@ -68,34 +68,84 @@ function unknown(reason, now = Date.now()) {
   };
 }
 
+function decimalRatio(value) {
+  // Shortest round-tripping decimal of the parsed number, including exponents.
+  const [mantissa, exponent = '0'] = String(value).split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  const digits = BigInt(whole + fraction);
+  const scale = fraction.length - Number(exponent);
+  return scale > 0 ? [digits, 10n ** BigInt(scale)] : [digits * 10n ** BigInt(-scale), 1n];
+}
+
+function exactPercent(item, kind) {
+  const prefix = `current_${kind}`;
+  const explicit = item[`${prefix}_remaining_percent`];
+  if (explicit !== undefined) return decimalRatio(explicit);
+  const [remaining, rDen] = decimalRatio(item[`${prefix}_usage_count`]);
+  const [total, tDen] = decimalRatio(item[`${prefix}_total_count`]);
+  return [100n * remaining * tDen, total * rDen];
+}
+
 function quotaWindow(item, kind, now) {
   const prefix = `current_${kind}`;
   const unlimited = item[`${prefix}_status`] === 3;
   let percent = item[`${prefix}_remaining_percent`];
+  let underflows = false;
   if (percent === undefined) {
     const total = item[`${prefix}_total_count`];
     const remaining = item[`${prefix}_usage_count`];
     // The legacy "usage_count" field means remaining, unlike SDK used_percent.
-    percent = finite(total) && total > 0 && finite(remaining)
-      ? remaining / total * 100 : null;
+    percent = null;
+    if (finite(total) && total > 0 && finite(remaining) && remaining >= 0 && remaining <= total) {
+      const scaled = remaining * 100;
+      percent = Math.min(100, finite(scaled) ? scaled / total : remaining / total * 100);
+      underflows = remaining > 0 && percent === 0;
+    }
   }
-  if (!finite(percent) || percent < 0 || percent > 100) percent = null;
+  if (!finite(percent) || percent < 0 || percent > 100 || underflows) percent = null;
+  else if (percent === 0) percent = 0; // Normalize negative zero for row-order independence.
   const duration = item[kind === 'interval' ? 'remains_time' : 'weekly_remains_time'];
   const resetAtMs = finite(duration) && duration >= 0 ? now + duration : null;
   return {
     remainingPercent: unlimited ? 'unlimited' : percent,
-    status: unlimited ? 'unlimited' : percent === null ? 'unknown' : percent === 0 ? 'limited' : 'available',
+    status: unlimited ? 'unlimited' : underflows ? 'available'
+      : percent === null ? 'unknown' : percent === 0 ? 'limited' : 'available',
     resetAtMs,
   };
 }
 
 function projectQuota(body, now = Date.now()) {
   const data = record(record(body).data || body);
-  const item = (Array.isArray(data.model_remains) ? data.model_remains : [])
-    .find((x) => typeof record(x).model_name === 'string' && x.model_name.toLowerCase() === 'general');
-  if (!item) return unknown('text-quota-unavailable', now);
-  const fiveHour = quotaWindow(item, 'interval', now);
-  const weekly = quotaWindow(item, 'weekly', now);
+  const items = (Array.isArray(data.model_remains) ? data.model_remains : [])
+    .filter((x) => typeof record(x).model_name === 'string' && x.model_name.toLowerCase() === 'general');
+  if (!items.length) return unknown('text-quota-unavailable', now);
+  // Duplicate rows have no ordering guarantee. Keep only evidence agreed per window.
+  function agreedWindow(kind) {
+    const first = quotaWindow(items[0], kind, now);
+    if (items.length === 1) return first;
+    // Compare exact decimal ratios, not rounded percentages or an epsilon.
+    const balance = first.status === 'available' ? exactPercent(items[0], kind) : null;
+    const field = `current_${kind}_remaining_percent`;
+    let explicit = items[0][field] !== undefined;
+    for (let i = 1; i < items.length; i++) {
+      const other = quotaWindow(items[i], kind, now);
+      const otherBalance = balance && other.status === 'available' ? exactPercent(items[i], kind) : null;
+      if (first.status !== other.status || (balance && balance[0] * otherBalance[1] !== otherBalance[0] * balance[1])) {
+        return { remainingPercent: null, status: 'unknown', resetAtMs: null };
+      }
+      if (first.resetAtMs !== other.resetAtMs) first.resetAtMs = null;
+      // Pick a stable representation only after proving numeric agreement.
+      const otherExplicit = items[i][field] !== undefined;
+      if (!explicit && finite(other.remainingPercent) &&
+          (otherExplicit || first.remainingPercent === null || other.remainingPercent < first.remainingPercent)) {
+        first.remainingPercent = other.remainingPercent;
+        explicit = otherExplicit;
+      }
+    }
+    return first;
+  }
+  const fiveHour = agreedWindow('interval');
+  const weekly = agreedWindow('weekly');
   return {
     ...summarizeWindows({ fiveHour, weekly }, ['fiveHour', 'weekly'], now),
     source: 'official-api', observedAtMs: now, scope: 'general',

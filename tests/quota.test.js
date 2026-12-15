@@ -234,3 +234,81 @@ test('observer uses session applicability, allowing verified M Plan M4 despite g
     assert.equal(calls, expectedCalls);
   }
 });
+
+test('conflicting general balances stay unknown in either row order, only for the affected window', () => {
+  const exhausted = body(0, 80).model_remains[0];
+  const other = { ...body(90, 80).model_remains[0], model_name: 'General' };
+  const forward = projectQuota({ model_remains: [other, exhausted] }, NOW);
+  assert.deepEqual(forward, projectQuota({ model_remains: [exhausted, other] }, NOW));
+  assert.equal(forward.isLimited, null);
+  assert.equal(forward.fiveHourRemainingPct, null);
+  assert.equal(forward.windows.fiveHour.status, 'unknown');
+  assert.equal(forward.weeklyRemainingPct, 80);
+  const m = { ...forward, plan: { subscriptionType: 'm_plan', tier: 'Build' } };
+  assert.equal(sessionQuota(m, { modelName: 'MiniMax-M3.1-Flash' }).isLimited, null);
+  assert.equal(sessionQuota(m, { modelName: 'MiniMax-M4' }).isLimited, false);
+});
+
+test('duplicate general rows preserve agreed limits but do not invent a reset time', () => {
+  const item = body(0, 80).model_remains[0];
+  const duplicate = (overrides) => projectQuota({ model_remains: [item, { ...item, ...overrides }] }, NOW);
+  assert.deepEqual(duplicate({}), projectQuota(body(), NOW));
+  assert.equal(duplicate({ current_interval_status: 3 }).isLimited, null);
+  const changed = duplicate({ remains_time: 60000 });
+  assert.equal(changed.isLimited, true);
+  assert.equal(changed.resetAtMs, null);
+  assert.equal(changed.waitSeconds, null);
+  const weekly = duplicate({ current_weekly_remaining_percent: 0 });
+  assert.equal(weekly.isLimited, true);
+  assert.equal(weekly.windows.weekly.status, 'unknown');
+});
+
+function legacyPercent(remaining, total, kind = 'interval') {
+  const item = body(0, 80).model_remains[0];
+  delete item[`current_${kind}_remaining_percent`];
+  item[`current_${kind}_usage_count`] = remaining;
+  item[`current_${kind}_total_count`] = total;
+  return item;
+}
+
+test('exact legacy and explicit percentages agree in both row orders', () => {
+  const check = (legacy, modern, expected, kind = 'interval') => {
+    const key = kind === 'weekly' ? 'weekly' : 'fiveHour';
+    const read = (...model_remains) => projectQuota({ model_remains }, NOW);
+    const forward = read(legacy, modern);
+    assert.deepEqual(forward, read(modern, legacy));
+    assert.equal(forward.windows[key].remainingPercent, expected);
+    assert.equal(forward.windows[key].status, expected === 0 ? 'limited' : 'available');
+  };
+  for (let p = 0; p <= 100; p++) check(legacyPercent(p, 100), body(p, 80).model_remains[0], p);
+  check(legacyPercent(0.58, 2), body(29, 80).model_remains[0], 29);
+  check(legacyPercent(725, 1e4), body(7.25, 80).model_remains[0], 7.25);
+  check(legacyPercent(7.25e-8, 1e4), body(7.25e-10, 80).model_remains[0], 7.25e-10);
+  check(legacyPercent(29, 100, 'weekly'), body(0, 29).model_remains[0], 29, 'weekly');
+  check(legacyPercent(Number.MIN_VALUE, 100), body(Number.MIN_VALUE, 80).model_remains[0], Number.MIN_VALUE);
+  check(legacyPercent(1.2e308, 1.5e308), body(80, 80).model_remains[0], 80);
+  check(legacyPercent(725, 1e4), legacyPercent(29, 400), 7.25);
+});
+
+test('exact quota agreement never merges distinct values after float rounding', () => {
+  const modern = (p) => body(p, 80).model_remains[0];
+  const read = (...model_remains) => projectQuota({ model_remains }, NOW);
+  const conflict = (a, b) => {
+    const forward = read(a, b);
+    assert.deepEqual(forward, read(b, a));
+    assert.equal(forward.isLimited, null);
+    assert.equal(forward.windows.fiveHour.status, 'unknown');
+    assert.equal(forward.fiveHourRemainingPct, null);
+  };
+  conflict(legacyPercent(29, 100), modern(28.999999999999996));
+  conflict(legacyPercent(29, 100), modern(29.000000000000004));
+  conflict(legacyPercent(1, 3), modern(33.33333333333333));
+  conflict(legacyPercent(9007199254740892, Number.MAX_SAFE_INTEGER),
+    legacyPercent(9007199254740893, Number.MAX_SAFE_INTEGER));
+  conflict(modern(0), modern(Number.MIN_VALUE));
+  conflict(legacyPercent(0, 100), legacyPercent(Number.MIN_VALUE, Number.MAX_VALUE));
+  const tiny = read(legacyPercent(Number.MIN_VALUE, Number.MAX_VALUE));
+  assert.equal(tiny.windows.fiveHour.status, 'available');
+  assert.equal(tiny.fiveHourRemainingPct, null, 'unrepresentably small positive is not zero');
+  assert.equal(read(legacyPercent(0, Number.MAX_VALUE)).windows.fiveHour.status, 'limited');
+});
