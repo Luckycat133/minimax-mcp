@@ -126,13 +126,21 @@ const clip = (s, n = 90) => {
 };
 
 const extractFocusSnippet = (text, keyword, maxLen = 90) => {
-  const str = compactText(text);
+  const raw = String(text ?? '');
+  const str = compactText(raw);
   if (!str || str.length <= maxLen) return str;
-  const kw = String(keyword || '').trim().toLowerCase();
-  const idx = kw ? str.toLowerCase().indexOf(kw) : 0;
-  if (idx === -1) return `${str.slice(0, maxLen)}…`;
-  const start = Math.max(0, idx - Math.floor(maxLen / 2));
-  const end = Math.min(str.length, start + maxLen);
+  // SQLite LIKE folds ASCII case, not whitespace. Locate the actual hit
+  // before flattening, or an earlier look-alike may take its place.
+  const kw = String(keyword || '').trim();
+  const fold = s => s.replace(/[A-Z]+/g, part => part.toLowerCase());
+  const hit = /[a-zA-Z]/.test(kw) ? fold(raw).indexOf(fold(kw)) : raw.indexOf(kw);
+  if (hit < 0) return `${str.slice(0, maxLen)}…`;
+  // The prefix may end with a separator that remains in the full preview.
+  const idx = raw.slice(0, hit).replace(/\s+/g, ' ').trimStart().length;
+  let start = Math.max(0, idx - Math.floor(maxLen / 2));
+  let end = Math.min(str.length, start + maxLen);
+  if (/[\uDC00-\uDFFF]/.test(str[start])) start++;
+  if (/[\uDC00-\uDFFF]/.test(str[end])) end--;
   return `${start > 0 ? '…' : ''}${str.slice(start, end).trim()}${end < str.length ? '…' : ''}`;
 };
 
