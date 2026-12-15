@@ -62,7 +62,25 @@ function idleSeconds() {
 }
 
 function loadPolicy() {
-  return readJsonObject(POLICY_FILE);
+  let bytes;
+  try {
+    bytes = fs.readFileSync(POLICY_FILE);
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};
+    throw new Error(`无法读取巡检配置 policy.json（${err.code || '读取失败'}）。请检查文件后重试。`, { cause: err });
+  }
+
+  let policy;
+  try {
+    // Accept one leading UTF-8 BOM, but never replace undecodable bytes in an existing file.
+    policy = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch (err) {
+    throw new Error('巡检配置 policy.json 不是有效的 UTF-8 JSON。请修复文件后重试。', { cause: err });
+  }
+  if (!isPlainObject(policy)) {
+    throw new Error('巡检配置 policy.json 的根必须是 JSON 对象。请修复文件后重试。');
+  }
+  return policy;
 }
 
 function savePolicy(patch = {}) {
