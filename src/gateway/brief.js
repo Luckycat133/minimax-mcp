@@ -196,7 +196,8 @@ function brief(opts = {}) {
     }
 
     // 4) 在跑
-    if (s.status === 'started' || (ageMin !== null && ageMin < cfg.activeMinutes)) {
+    const finishedReply = s.status === 'idle' && lastRole === 'assistant';
+    if (s.status === 'started' || (!finishedReply && ageMin !== null && ageMin < cfg.activeMinutes)) {
       items.push({
         ...base,
         priority: 4,
