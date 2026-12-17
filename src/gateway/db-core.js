@@ -115,14 +115,21 @@ const localTime = (ms) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 };
 
+// Preserve the existing UTF-16 preview budget without truncating a Unicode character in half.
+function previewBoundary(text, index) {
+  const left = text.charCodeAt(index - 1);
+  const right = text.charCodeAt(index);
+  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff ? index - 1 : index;
+}
+
 const compactText = (text, maxLen = 0) => {
   const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return maxLen > 0 ? flat.slice(0, maxLen) : flat;
+  return maxLen > 0 ? flat.slice(0, previewBoundary(flat, maxLen)) : flat;
 };
 
 const clip = (s, n = 90) => {
   const t = compactText(s);
-  return t.length > n ? `${t.slice(0, n)}…` : t;
+  return t.length > n ? `${t.slice(0, previewBoundary(t, n))}…` : t;
 };
 
 const extractFocusSnippet = (text, keyword, maxLen = 90) => {
@@ -134,13 +141,12 @@ const extractFocusSnippet = (text, keyword, maxLen = 90) => {
   const kw = String(keyword || '').trim();
   const fold = s => s.replace(/[A-Z]+/g, part => part.toLowerCase());
   const hit = /[a-zA-Z]/.test(kw) ? fold(raw).indexOf(fold(kw)) : raw.indexOf(kw);
-  if (hit < 0) return `${str.slice(0, maxLen)}…`;
+  if (hit < 0) return `${str.slice(0, previewBoundary(str, maxLen))}…`;
   // The prefix may end with a separator that remains in the full preview.
   const idx = raw.slice(0, hit).replace(/\s+/g, ' ').trimStart().length;
   let start = Math.max(0, idx - Math.floor(maxLen / 2));
-  let end = Math.min(str.length, start + maxLen);
-  if (/[\uDC00-\uDFFF]/.test(str[start])) start++;
-  if (/[\uDC00-\uDFFF]/.test(str[end])) end--;
+  const end = previewBoundary(str, Math.min(str.length, start + maxLen));
+  if (previewBoundary(str, start) !== start) start++;
   return `${start > 0 ? '…' : ''}${str.slice(start, end).trim()}${end < str.length ? '…' : ''}`;
 };
 
