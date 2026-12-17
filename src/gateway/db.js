@@ -216,7 +216,9 @@ function search(queryText, limit = 20, includeTitles = true) {
     "select session_id, role, created_at_ms, " +
     "json_extract(data_json,'$.msg_content') as content " +
     "from local_runtime_message_rows " +
-    "where json_extract(data_json,'$.msg_content') like ? escape '\\' " +
+    // JSON numbers and containers are not message text; reject them before LIMIT.
+    "where json_type(data_json,'$.msg_content') = 'text' and " +
+    "json_extract(data_json,'$.msg_content') like ? escape '\\' " +
     "order by id desc limit ?",
     [pattern, remaining]
   );
