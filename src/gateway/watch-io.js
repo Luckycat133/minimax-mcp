@@ -14,6 +14,7 @@ const policyMod = require('./policy');
 const DIR = process.env.MINIMAX_MCP_HOME || path.join(os.homedir(), '.minimax-mcp');
 const STATE_FILE = path.join(DIR, 'watch-state.json');
 const EVENT_FILE = path.join(DIR, 'events.jsonl');
+const PREVIOUS_EVENT_FILE = EVENT_FILE + '.1';
 const REPORT_FILE = path.join(DIR, 'report.md');
 const POLICY_FILE = path.join(DIR, 'policy.json');
 const MAX_EVENT_BYTES = 1024 * 1024;
@@ -208,7 +209,7 @@ function appendEvents(list) {
   try {
     ensureDir();
     try {
-      if (fs.statSync(EVENT_FILE).size > MAX_EVENT_BYTES) fs.renameSync(EVENT_FILE, `${EVENT_FILE}.1`);
+      if (fs.statSync(EVENT_FILE).size > MAX_EVENT_BYTES) fs.renameSync(EVENT_FILE, PREVIOUS_EVENT_FILE);
     } catch { /* 首次写 */ }
     fs.appendFileSync(EVENT_FILE, `${list.map((e) => JSON.stringify(e)).join('\n')}\n`);
   } catch {
@@ -226,13 +227,16 @@ function readEvents(since, limit = 50) {
     cutoff = t;
   }
 
-  let rows = [];
-  try {
-    const text = fs.readFileSync(EVENT_FILE, 'utf8');
-    rows = text.trim().split('\n').filter(Boolean).map((l) => db.safeParse(l)).filter(Boolean);
-  } catch {
-    return { events: [], count: 0, total: 0 };
-  }
+  // Retention is one rotated segment plus the current segment, oldest first.
+  // A missing segment (fresh install, or just after rotation) must not hide the other.
+  const rows = [PREVIOUS_EVENT_FILE, EVENT_FILE].flatMap((file) => {
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      return text.trim().split('\n').filter(Boolean).map((line) => db.safeParse(line)).filter(Boolean);
+    } catch {
+      return [];
+    }
+  });
 
   const filtered = cutoff === null ? rows : rows.filter((e) => Date.parse(e.at) >= cutoff);
   return { events: filtered.slice(-limit), count: filtered.length, total: rows.length };
