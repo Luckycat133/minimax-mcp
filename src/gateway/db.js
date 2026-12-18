@@ -143,9 +143,9 @@ function readSessionMessages(sid, limit, includeThinking = false, before = null,
   const useBefore = Number.isFinite(Number(before)) && Number(before) > 0;
   const rows = query(
     "select id, role, created_at_ms, " +
-    "json_extract(data_json,'$.msg_content') as content, " +
-    (withThinking ? "json_extract(data_json,'$.thinking_content') as thinking, " : '') +
-    "json_extract(data_json,'$.tool_calls') as toolCalls " +
+    "case when json_valid(data_json) then json_extract(data_json,'$.msg_content') end as content, " +
+    (withThinking ? "case when json_valid(data_json) then json_extract(data_json,'$.thinking_content') end as thinking, " : '') +
+    "case when json_valid(data_json) then json_extract(data_json,'$.tool_calls') end as toolCalls " +
     "from local_runtime_message_rows where session_id=? " +
     (useBefore ? 'and id < ? ' : '') +
     "order by id desc limit ?",

@@ -213,6 +213,10 @@ async function main() {
     "    update.run('started', sid);",
     "    return { ok: true };",
     "  }",
+    "  if (text === 'MCP isolated round trip') {",
+    "    db.prepare(\"insert into local_runtime_message_rows(session_id, role, data_json) values (?, 'user', ?)\").run(sid, '{');",
+    "  }",
+    "  if (text.startsWith('[')) message(sid, JSON.parse(text));",
     "  message(sid, text);",
     "  message('mvs_test_other', 'Interleaved user message');",
     "  message(sid, 'MCP isolated reply', 'assistant');",
@@ -325,12 +329,15 @@ async function main() {
     const reply = await call('minimax_agent', { sessionId: target, afterMessageId: sent.messageId });
     assert.equal(reply.done, true);
     assert.equal(reply.result, 'MCP isolated reply');
-    const page = await call('minimax_session', { sessionId: target, limit: 3 });
+    const page = await call('minimax_session', { sessionId: target, limit: 4, includeThinking: true });
     assert.equal(page.hasMore, false);
-    assert.equal(page.returned, 3);
+    assert.equal(page.returned, 4);
+    assert.equal(page.messages.find((item) => item.id === sent.messageId).content, text);
+    assert.equal(page.messages.find((item) => item.id === sent.messageId - 1).content, '');
     console.log('[OK] 草稿、发送、入库、结果和最后一页');
 
-    const second = await call('minimax_agent', { ...options, message: 'MCP isolated second turn', send: true });
+    const second = await call('minimax_agent', { ...options, message: JSON.stringify(['MCP isolated second turn']), send: true });
+    assert.equal(second.verified, true);
     assert.ok(second.messageId > sent.messageId);
     const firstTurn = await call('minimax_agent', { sessionId: target, afterMessageId: sent.messageId });
     assert.equal(firstTurn.lastAssistantMessageId, reply.lastAssistantMessageId);

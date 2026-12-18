@@ -155,7 +155,9 @@ async function waitForUserMessage(afterId, message, { sessionId, newSession, tri
   const needle = normalizeMessageText(message);
   for (let i = 0; i < tries; i += 1) {
     const rows = query(
-      "select id, session_id, json_extract(data_json,'$.msg_content') as content " +
+      "select id, session_id, case when json_valid(data_json) then " +
+      "case when json_type(data_json,'$.msg_content') = 'text' " +
+      "then json_extract(data_json,'$.msg_content') end end as content " +
       "from local_runtime_message_rows where role='user' and id > ? " +
       (sessionId ? 'and session_id = ? ' : '') +
       (newSession ? 'and not exists (select 1 from local_runtime_message_rows older ' +
@@ -163,7 +165,7 @@ async function waitForUserMessage(afterId, message, { sessionId, newSession, tri
       'order by id',
       [afterId, ...(sessionId ? [sessionId] : []), ...(newSession ? [afterId] : [])]
     );
-    const hits = rows.filter((row) => normalizeMessageText(row.content) === needle);
+    const hits = rows.filter((row) => typeof row.content === 'string' && normalizeMessageText(row.content) === needle);
     if (hits.length === 1) {
       return { ok: true, messageId: Number(hits[0].id), sessionId: hits[0].session_id };
     }
