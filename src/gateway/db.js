@@ -42,13 +42,28 @@ function status() {
   };
 }
 
+// Used only with fixed, in-module SQL column names. Nested CASE avoids
+// evaluating JSON functions on malformed rows regardless of WHERE evaluation order.
+function messageText(column = 'data_json') {
+  return `case when json_valid(${column}) then
+    case when json_type(${column}, '$.msg_content') = 'text'
+      then json_extract(${column}, '$.msg_content') end
+    end`;
+}
+
+function firstUserText(sessionColumn) {
+  const text = messageText();
+  return `(select ${text} from local_runtime_message_rows
+    where session_id = ${sessionColumn} and role = 'user' and ${text} is not null
+    order by id limit 1)`;
+}
+
 function listSessions(limit = 20) {
   const rows = query(
     "with recent as (select session_id, count(*) as messages, max(created_at_ms) as lastActivityMs " +
     "from local_runtime_message_rows group by session_id order by lastActivityMs desc, session_id limit ?) " +
     "select recent.*, datetime(lastActivityMs/1000,'unixepoch','localtime') as lastActivity, " +
-    "(select json_extract(data_json,'$.msg_content') from local_runtime_message_rows " +
-    "where session_id = recent.session_id and role = 'user' order by id limit 1) as firstUserMessage " +
+    `${firstUserText('recent.session_id')} as firstUserMessage ` +
     "from recent order by lastActivityMs desc, session_id",
     [limit]
   );
@@ -72,7 +87,7 @@ function recentSessionActivity(limit, includeQueue = false) {
   return module.exports.query(
     `SELECT s.session_id, s.title, s.status, s.updated_at_ms, s.error_message, ${summary},
             m.role AS last_role, m.created_at_ms AS last_ms,
-            substr(json_extract(m.data_json, '$.msg_content'), 1, 200) AS last_text
+            substr(${messageText('m.data_json')}, 1, 200) AS last_text
      from local_runtime_sessions s
      LEFT JOIN local_runtime_message_rows m ON m.session_id = s.session_id AND m.id = (
        SELECT id FROM local_runtime_message_rows WHERE session_id = s.session_id ORDER BY id DESC LIMIT 1
@@ -212,14 +227,11 @@ function search(queryText, limit = 20, includeTitles = true) {
 
   const remaining = limit - hits.length;
   if (!remaining) return hits;
+  const text = messageText();
   const rows = query(
-    "select session_id, role, created_at_ms, " +
-    "json_extract(data_json,'$.msg_content') as content " +
-    "from local_runtime_message_rows " +
-    // JSON numbers and containers are not message text; reject them before LIMIT.
-    "where json_type(data_json,'$.msg_content') = 'text' and " +
-    "json_extract(data_json,'$.msg_content') like ? escape '\\' " +
-    "order by id desc limit ?",
+    `select session_id, role, created_at_ms, ${text} as content
+     from local_runtime_message_rows where (${text}) like ? escape '\\'
+     order by id desc limit ?`,
     [pattern, remaining]
   );
   for (const r of rows) {
@@ -293,8 +305,7 @@ function recentlyTouchedSessions(limit = 3) {
 function sessionMeta(sessionId) {
   const row = one(
     `SELECT s.session_id, s.title, s.status, s.error_message, s.updated_at_ms, s.archived,
-            (SELECT json_extract(data_json, '$.msg_content') FROM local_runtime_message_rows
-             WHERE session_id = target.id AND role = 'user' ORDER BY id LIMIT 1) AS first_user_message
+            ${firstUserText('target.id')} AS first_user_message
      FROM (SELECT ? AS id) target
      LEFT JOIN local_runtime_sessions s ON s.session_id = target.id LIMIT 1`,
     [sessionId]
