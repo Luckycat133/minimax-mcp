@@ -68,22 +68,26 @@ function checkResult(sessionId, afterMessageId) {
         and m.id < coalesce((select id from next_turn), 9223372036854775807)
       order by m.id desc limit 1
     ),
-    reply as (
-      select m.id, json_extract(m.data_json,'$.msg_content') as text
+    reply_candidates as (
+      select m.id, case when json_valid(m.data_json) then
+        case when json_type(m.data_json,'$.msg_content') = 'text'
+          then json_extract(m.data_json,'$.msg_content') end
+      end as text
       from local_runtime_message_rows m, target t
       where m.session_id = t.session_id and m.role = 'assistant' and m.id <= (select id from latest)
         and m.id > max(t.after_id, coalesce((
           select max(u.id) from local_runtime_message_rows u
           where u.session_id = t.session_id and u.role = 'user' and u.id <= (select id from latest)
         ), 0))
-        -- JSON numbers, booleans and containers would otherwise become apparent text.
-        and json_type(m.data_json,'$.msg_content') = 'text'
-        -- Match String.trim() before LIMIT 1 so a blank trailer cannot hide a reply.
-        and trim(json_extract(m.data_json,'$.msg_content'), char(
+    ),
+    reply as (
+      select id, text from reply_candidates
+      -- Skip malformed/non-text/blank rows before LIMIT 1 so a bad trailer cannot hide a reply.
+      where trim(text, char(
           9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
           8232,8233,8239,8287,12288,65279
         )) <> ''
-      order by m.id desc limit 1
+      order by id desc limit 1
     )
     select s.status, s.error_message, ${turnStatus} as turnStatus,
       (select id from latest) as lastSeen,

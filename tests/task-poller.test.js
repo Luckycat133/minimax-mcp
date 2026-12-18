@@ -220,6 +220,28 @@ test('blank or non-text trailing rows do not eclipse the latest real reply insid
   assert.deepEqual(poll(), []);
 });
 
+test('a corrupt assistant payload does not hide an intact reply from the result tool or poller', async () => {
+  const task = fixtureTask('corrupt-trailer', ['  留存的答复🙂  ', 'broken trailer'], true);
+  const runtime = new DatabaseSync(process.env.MINIMAX_DB_PATH);
+  try {
+    runtime.prepare('update local_runtime_message_rows set data_json = ? where id = ?')
+      .run('{"msg_content":', task.afterMessageId + 2);
+  } finally {
+    runtime.close();
+  }
+  const response = await handle({ id: 11, method: 'tools/call', params: {
+    name: 'minimax_agent',
+    arguments: { action: 'result', sessionId: task.sessionId, afterMessageId: task.afterMessageId, timeoutSeconds: 1 },
+  } });
+  assert.equal(response.result.isError, false, response.result.content[0].text);
+  const result = JSON.parse(response.result.content[0].text);
+  assert.equal(result.done, true);
+  assert.equal(result.lastAssistantMessageId, task.afterMessageId + 1);
+  assert.equal(result.result, '留存的答复🙂');
+  assert.equal(poll().length, 1);
+  assert.equal(tasks.get(task.taskId).result, result.result);
+});
+
 test('a closed window without a reply fails durably, but only after the write succeeds', async (t) => {
   const { taskId } = fixtureTask('closed', [[], '\n'], true);
   const rpc = () => handle({ id: 2, method: 'tasks/result', params: { taskId } });
