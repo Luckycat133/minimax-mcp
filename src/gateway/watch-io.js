@@ -211,7 +211,17 @@ function appendEvents(list) {
     try {
       if (fs.statSync(EVENT_FILE).size > MAX_EVENT_BYTES) fs.renameSync(EVENT_FILE, PREVIOUS_EVENT_FILE);
     } catch { /* 首次写 */ }
-    fs.appendFileSync(EVENT_FILE, `${list.map((e) => JSON.stringify(e)).join('\n')}\n`);
+    const records = `${list.map((e) => JSON.stringify(e)).join('\n')}\n`;
+    const fd = fs.openSync(EVENT_FILE, 'a+');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const tail = Buffer.alloc(1);
+      // An interrupted write can leave an incomplete or unterminated line.
+      const needsLF = size > 0 && fs.readSync(fd, tail, 0, 1, size - 1) === 1 && tail[0] !== 0x0a;
+      fs.appendFileSync(fd, needsLF ? `\n${records}` : records);
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     /* 事件写不进去不影响巡检 */
   }

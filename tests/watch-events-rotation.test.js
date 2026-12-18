@@ -65,3 +65,20 @@ test('minimax_events accepts an empty queue and an archive-only queue', async t 
   fs.writeFileSync(archived, JSON.stringify(previous) + '\n');
   assert.deepEqual(await read(), { events: [previous], count: 1, total: 1 });
 });
+
+
+test('minimax_events preserves complete records when the active tail lacks a newline', async t => {
+  const { active, read, append } = await fixture(t);
+  const prior = event(1, 'question'), latest = event(2, 'finished');
+  for (const tail of ['', '\n{"at":', '\n']) {
+    const seeded = JSON.stringify(prior) + tail;
+    fs.writeFileSync(active, seeded);
+    append(latest);
+    assert.deepEqual(await read(), { events: [prior, latest], count: 2, total: 2 });
+    assert.equal(fs.readFileSync(active, 'utf8'),
+      seeded + (tail.endsWith('\n') ? '' : '\n') + JSON.stringify(latest) + '\n');
+  }
+  fs.writeFileSync(active, '');
+  append(latest);
+  assert.equal(fs.readFileSync(active, 'utf8'), JSON.stringify(latest) + '\n');
+});
