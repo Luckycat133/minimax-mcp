@@ -108,6 +108,43 @@ async function main() {
       assert.equal(small.oldestId, 5);
       assert.equal(small.hasMore, true);
     }
+    // Even a requested message can be larger than sqlite3's stdout limit.
+    // Its bounded public preview must not download the full text first.
+    execFileSync('sqlite3', [dbPath,
+      "update local_runtime_message_rows set data_json = json_object('msg_content'," +
+      "'🙂甲' || replace(hex(zeroblob(17 * 1024 * 1024)), '0', 'z'), " +
+      "'tool_calls',json_array(json_object('tool_name','fixture'))) where id = 5",
+    ]);
+    const bounded = await call({ sessionId: sid, limit: 1, maxChars: 3 });
+    assert.equal(bounded.messages[0].content, '🙂甲z');
+    assert.equal(bounded.messages[0].contentChars, 34 * 1024 * 1024 + 2);
+    assert.equal(bounded.messages[0].contentTruncated, true);
+    assert.deepEqual(bounded.messages[0].tools, ['fixture']);
+    assert.equal(bounded.hasMore, true);
+    const nulText = '文🙂\u0000尾';
+    const nulThinking = '\u0000甲𠀀';
+    execFileSync('sqlite3', [dbPath], { input:
+      `update local_runtime_message_rows set data_json = ${quote(JSON.stringify({
+        msg_content: nulText, thinking_content: nulThinking,
+      }))} where id = 5;`,
+    });
+    const readNul = async maxChars => (await call({
+      sessionId: sid, limit: 1, maxChars, includeThinking: true,
+    })).messages[0];
+    const nulPreview = await readNul(3);
+    assert.equal(nulPreview.content, '文🙂\u0000');
+    assert.equal(nulPreview.contentChars, 4);
+    assert.equal(nulPreview.contentTruncated, true);
+    assert.equal(nulPreview.thinking, nulThinking);
+    assert.equal(nulPreview.thinkingTruncated, undefined);
+    const nulLeading = await readNul(1);
+    assert.equal(nulLeading.thinking, '\u0000');
+    assert.equal(nulLeading.thinkingChars, 3);
+    assert.equal(nulLeading.thinkingTruncated, true);
+    const nulFull = await readNul(0);
+    assert.equal(nulFull.content, nulText);
+    assert.equal(nulFull.thinking, nulThinking);
+    assert.equal(nulFull.contentTruncated, undefined);
     console.log(JSON.stringify({ passed: true, fixture: '4 mixed Unicode messages',
       fullBytes: Buffer.byteLength(JSON.stringify(fullPage)), defaultBytes: Buffer.byteLength(JSON.stringify(page)),
       hiddenThinkingBytes, hiddenThinkingResponseBytes: Buffer.byteLength(JSON.stringify(hiddenThinkingPage)),

@@ -156,21 +156,45 @@ function limitMessageText(message, field, maxChars) {
 function readSessionMessages(sid, limit, includeThinking = false, before = null, maxChars = 0) {
   const withThinking = includeThinking === true;
   const useBefore = Number.isFinite(Number(before)) && Number(before) > 0;
+  // Keep bounded text previews inside SQLite: CLI output has a fixed byte
+  // budget, even when the caller only wants a few code points of a large row.
+  const bounded = Number.isSafeInteger(maxChars) && maxChars > 0 && maxChars < 2147483647;
+  const fields = withThinking ? ['content', 'thinking'] : ['content'];
+  // SQLite TEXT length/substr and CLI JSON output stop at an embedded NUL.
+  // Quote only those strings before the CLI boundary and preview them in JS.
+  const markNul = fields.map(field =>
+    `typeof(${field})='text' and instr(${field},char(0)) > 0 as ${field}Nul`).join(', ');
+  const selectFields = fields.flatMap(field => {
+    const preview = bounded ? `when typeof(${field})='text' then substr(${field},1,?) ` : '';
+    const projections = [
+      `case when ${field}Nul then json_quote(${field}) ${preview}else ${field} end as ${field}`,
+      `${field}Nul`,
+    ];
+    if (bounded) projections.push(
+      `case when not ${field}Nul and typeof(${field})='text' then length(${field}) end as ${field}Chars`
+    );
+    return projections;
+  }).join(', ');
   const rows = query(
     // Probe one extra ID, not one extra payload. A large previous message must
     // not consume the sqlite3 output budget of the visible page.
     "with ids as (select session_id, id from local_runtime_message_rows where session_id=? " +
     (useBefore ? 'and id < ? ' : '') +
-    "order by id desc limit ?), page as (select * from ids order by id desc limit ?) " +
+    "order by id desc limit ?), page as (select * from ids order by id desc limit ?), payload as (" +
     "select m.id, m.role, m.created_at_ms, (select count(*) from ids) as probedCount, " +
     "case when json_valid(data_json) then json_extract(data_json,'$.msg_content') end as content, " +
     (withThinking ? "case when json_valid(data_json) then json_extract(data_json,'$.thinking_content') end as thinking, " : '') +
     "case when json_valid(data_json) then json_extract(data_json,'$.tool_calls') end as toolCalls " +
-    "from page join local_runtime_message_rows m using (session_id, id) order by m.id desc",
-    [sid, ...(useBefore ? [Number(before)] : []), limit + 1, limit]
+    "from page join local_runtime_message_rows m using (session_id, id)), " +
+    `marked as (select *, ${markNul} from payload) ` +
+    `select id, role, created_at_ms, probedCount, toolCalls, ${selectFields} from marked order by id desc`,
+    [sid, ...(useBefore ? [Number(before)] : []), limit + 1, limit, ...(bounded ? fields.map(() => maxChars) : [])]
   );
   const hasMore = Number(rows[0]?.probedCount ?? 0) > limit;
   const messages = rows.reverse().map((r) => {
+    for (const field of fields) {
+      if (r[field + 'Nul']) r[field] = JSON.parse(r[field]);
+    }
     const m = {
       id: Number(r.id),
       role: r.role,
@@ -182,8 +206,15 @@ function readSessionMessages(sid, limit, includeThinking = false, before = null,
       m.tools = calls.map((c) => c?.tool_name).filter(Boolean);
     }
     if (withThinking && r.thinking) m.thinking = r.thinking;
-    limitMessageText(m, 'content', maxChars);
-    limitMessageText(m, 'thinking', maxChars);
+    for (const field of fields) {
+      if (bounded && r[field + 'Chars'] > maxChars) {
+        m[field + 'Chars'] = r[field + 'Chars'];
+        m[field + 'Truncated'] = true;
+      } else {
+        // Non-text legacy payloads retain their original conversion rules.
+        limitMessageText(m, field, maxChars);
+      }
+    }
     return m;
   });
   return {
