@@ -96,6 +96,18 @@ async function main() {
     // Explicitly requested thinking still uses the existing full/preview contracts.
     assert.deepEqual(await call({ sessionId: sid, limit: 1, before: 3, maxChars: 0, includeThinking: true }), full);
     assert.deepEqual(await call({ sessionId: sid, limit: 1, before: 3, maxChars: 7, includeThinking: true }), preview);
+    // Older rows can contain very large values. They witness hasMore but are not
+    // part of the requested page, even if full content and thinking were requested.
+    execFileSync('sqlite3', [dbPath,
+      "insert into local_runtime_message_rows values (5,'fixture-session','assistant',1005," +
+      "'{\"msg_content\":\"latest small reply\",\"thinking_content\":\"short note\"}')",
+    ]);
+    for (const before of [undefined, 6]) {
+      const small = await call({ sessionId: sid, limit: 1, before, maxChars: 0, includeThinking: true });
+      assert.deepEqual(small.messages.map(m => [m.id, m.content, m.thinking]), [[5, 'latest small reply', 'short note']]);
+      assert.equal(small.oldestId, 5);
+      assert.equal(small.hasMore, true);
+    }
     console.log(JSON.stringify({ passed: true, fixture: '4 mixed Unicode messages',
       fullBytes: Buffer.byteLength(JSON.stringify(fullPage)), defaultBytes: Buffer.byteLength(JSON.stringify(page)),
       hiddenThinkingBytes, hiddenThinkingResponseBytes: Buffer.byteLength(JSON.stringify(hiddenThinkingPage)),

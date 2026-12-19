@@ -157,17 +157,19 @@ function readSessionMessages(sid, limit, includeThinking = false, before = null,
   const withThinking = includeThinking === true;
   const useBefore = Number.isFinite(Number(before)) && Number(before) > 0;
   const rows = query(
-    "select id, role, created_at_ms, " +
+    // Probe one extra ID, not one extra payload. A large previous message must
+    // not consume the sqlite3 output budget of the visible page.
+    "with ids as (select session_id, id from local_runtime_message_rows where session_id=? " +
+    (useBefore ? 'and id < ? ' : '') +
+    "order by id desc limit ?), page as (select * from ids order by id desc limit ?) " +
+    "select m.id, m.role, m.created_at_ms, (select count(*) from ids) as probedCount, " +
     "case when json_valid(data_json) then json_extract(data_json,'$.msg_content') end as content, " +
     (withThinking ? "case when json_valid(data_json) then json_extract(data_json,'$.thinking_content') end as thinking, " : '') +
     "case when json_valid(data_json) then json_extract(data_json,'$.tool_calls') end as toolCalls " +
-    "from local_runtime_message_rows where session_id=? " +
-    (useBefore ? 'and id < ? ' : '') +
-    "order by id desc limit ?",
-    useBefore ? [sid, Number(before), limit + 1] : [sid, limit + 1]
+    "from page join local_runtime_message_rows m using (session_id, id) order by m.id desc",
+    [sid, ...(useBefore ? [Number(before)] : []), limit + 1, limit]
   );
-  const hasMore = rows.length > limit;
-  if (hasMore) rows.pop();
+  const hasMore = Number(rows[0]?.probedCount ?? 0) > limit;
   const messages = rows.reverse().map((r) => {
     const m = {
       id: Number(r.id),
