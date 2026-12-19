@@ -69,3 +69,37 @@ test('brief counts failed tasks per owner before limiting displayed sessions', t
   assert.equal(report.taskFailures[0].lastError, 'test');
   assert.match(report.headline, /11 个会话有后台任务失败/);
 });
+
+test('stdio brief preserves failure counts and other sessions when latest task details are malformed', async t => {
+  const os = require('node:os');
+  const { DatabaseSync } = require('node:sqlite');
+  const { createRuntimeFixture } = require('./helpers/runtime-db');
+  const { connect } = require('../scripts/stdio-client');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-brief-failed-'));
+  let client;
+  t.after(() => { client?.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const { dbPath, sessionId } = createRuntimeFixture(root);
+  const otherId = 'fixture-other-owner';
+  const fixture = new DatabaseSync(dbPath);
+  try {
+    const failed = fixture.prepare('INSERT INTO local_runtime_background_tasks (owner_session_id,ended_at_ms,status,record_json) VALUES (?,?,?,?)');
+    const now = Date.now();
+    failed.run(sessionId, now - 1000, 'failed', '{"description":"obsolete failure"}');
+    failed.run(sessionId, now, 'failed', '{"description":');
+    failed.run(otherId, now - 500, 'failed', JSON.stringify({ kind: 'render', description: 'valid fixture', lastError: { message: 'out of time' } }));
+  } finally {
+    fixture.close();
+  }
+  const before = fs.readFileSync(dbPath);
+  client = await connect({ env: { PATH: process.env.PATH, TMPDIR: os.tmpdir(), HOME: root,
+    MINIMAX_DB_PATH: dbPath, MINIMAX_MCP_HOME: root, MINIMAX_SQLITE_BIN: process.env.MINIMAX_SQLITE_BIN || 'sqlite3' } });
+  const reply = await client.call('minimax_brief', { limit: 5 });
+  assert.equal(reply.isError, false, reply.content[0].text);
+  const result = JSON.parse(reply.content[0].text);
+  assert.equal(result.scannedSessions, 2);
+  assert.match(result.headline, /2 个会话有后台任务失败/);
+  assert.deepEqual(result.taskFailures.map(f => [f.sessionId, f.failures, f.kind, f.description, f.lastError]), [
+    [sessionId, 2, '', '', ''], [otherId, 1, 'render', 'valid fixture', 'out of time'],
+  ]);
+  assert.deepEqual(fs.readFileSync(dbPath), before);
+});

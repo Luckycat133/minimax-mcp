@@ -56,13 +56,16 @@ function recentTaskFailures(sinceMs, now) {
       FROM local_runtime_background_tasks
       WHERE status = 'failed' AND ended_at_ms >= ?
     ), recent AS (
-      SELECT *, count(*) OVER () AS total_sessions FROM ranked WHERE position = 1
+      -- A missing or partially written detail blob does not invalidate a recorded failure.
+      SELECT owner_session_id, ended_at_ms, failures, count(*) OVER () AS total_sessions,
+        CASE WHEN json_valid(record_json) THEN record_json END AS detail
+      FROM ranked WHERE position = 1
       ORDER BY ended_at_ms DESC, owner_session_id LIMIT 10
     )
     SELECT owner_session_id, ended_at_ms, failures, total_sessions,
-      json_extract(record_json,'$.description') AS description,
-      json_extract(record_json,'$.kind') AS kind,
-      json_extract(record_json,'$.lastError') AS last_error
+      json_extract(detail,'$.description') AS description,
+      json_extract(detail,'$.kind') AS kind,
+      json_extract(detail,'$.lastError') AS last_error
     FROM recent ORDER BY ended_at_ms DESC, owner_session_id`, [sinceMs]);
   return {
     total: Number(rows[0]?.total_sessions || 0),
