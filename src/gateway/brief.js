@@ -46,39 +46,36 @@ function scanSessions(limit) {
 
 /** 后台任务最近的失败，按会话聚合（同一会话刷 10 条失败只算一件事）。 */
 function recentTaskFailures(sinceMs, now) {
-  const rows = db.query(
-    "select owner_session_id, ended_at_ms, " +
-    "json_extract(record_json,'$.description') as description, " +
-    "json_extract(record_json,'$.kind') as kind, " +
-    "json_extract(record_json,'$.lastError') as last_error " +
-    "from local_runtime_background_tasks where status = 'failed' and ended_at_ms >= ? " +
-    'order by ended_at_ms desc limit 80',
-    [sinceMs]
-  );
-
-  const bySession = new Map();
-  for (const r of rows) {
-    const sid = r.owner_session_id;
-    if (!bySession.has(sid)) {
-      bySession.set(sid, {
-        sessionId: sid,
-        failures: 0,
-        lastMs: Number(r.ended_at_ms),
-        kind: r.kind || '',
-        description: db.compactText(r.description, 60),
-        lastError: errorText(r.last_error),
-      });
-    }
-    bySession.get(sid).failures += 1;
-  }
-
-  return [...bySession.values()]
-    .map((x) => {
-      const mins = minutesAgo(x.lastMs, now);
-      return { ...x, minutesAgo: mins, age: humanAge(mins) };
-    })
-    .sort((a, b) => a.minutesAgo - b.minutesAgo)
-    .slice(0, 10);
+  // Count the entire lookback per owner before selecting the ten latest groups.
+  // Otherwise one noisy session hides other failures and understates its own count.
+  const rows = db.query(`
+    WITH ranked AS (
+      SELECT owner_session_id, ended_at_ms, record_json,
+        count(*) OVER (PARTITION BY owner_session_id) AS failures,
+        row_number() OVER (PARTITION BY owner_session_id ORDER BY ended_at_ms DESC) AS position
+      FROM local_runtime_background_tasks
+      WHERE status = 'failed' AND ended_at_ms >= ?
+    ), recent AS (
+      SELECT *, count(*) OVER () AS total_sessions FROM ranked WHERE position = 1
+      ORDER BY ended_at_ms DESC, owner_session_id LIMIT 10
+    )
+    SELECT owner_session_id, ended_at_ms, failures, total_sessions,
+      json_extract(record_json,'$.description') AS description,
+      json_extract(record_json,'$.kind') AS kind,
+      json_extract(record_json,'$.lastError') AS last_error
+    FROM recent ORDER BY ended_at_ms DESC, owner_session_id`, [sinceMs]);
+  return {
+    total: Number(rows[0]?.total_sessions || 0),
+    items: rows.map((r) => {
+      const lastMs = Number(r.ended_at_ms);
+      const mins = minutesAgo(lastMs, now);
+      return {
+        sessionId: r.owner_session_id, failures: Number(r.failures), lastMs,
+        kind: r.kind || '', description: db.compactText(r.description, 60),
+        lastError: errorText(r.last_error), minutesAgo: mins, age: humanAge(mins),
+      };
+    }),
+  };
 }
 
 /** lastError 有时是字符串、有时是 JSON 字符串、有时是对象，统一压成一句人话。 */
@@ -222,7 +219,7 @@ function brief(opts = {}) {
     }
   }
 
-  const taskFailures = recentTaskFailures(now - cfg.finishedMinutes * 60000 * 6, now);
+  const { items: taskFailures, total: failedSessions } = recentTaskFailures(now - cfg.finishedMinutes * 60000 * 6, now);
 
   items.sort((a, b) => a.priority - b.priority || (a.ageMinutes ?? 1e9) - (b.ageMinutes ?? 1e9));
 
@@ -242,7 +239,7 @@ function brief(opts = {}) {
     counts,
     taskFailures,
     items,
-    headline: buildHeadline(counts, quiet, taskFailures.length),
+    headline: buildHeadline(counts, quiet, failedSessions),
   };
 }
 

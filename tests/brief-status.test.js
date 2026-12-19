@@ -41,3 +41,31 @@ test('brief reports an idle assistant reply as finished even within the activity
   assert.equal(report.counts.finished, 2);
   assert.equal(report.items.find((item) => item.sessionId === 'just-finished').suggestedCall.tool, 'minimax_session');
 });
+
+test('brief counts failed tasks per owner before limiting displayed sessions', t => {
+  const { DatabaseSync } = require('node:sqlite');
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  sqlite.exec('create table local_runtime_background_tasks(owner_session_id, ended_at_ms, record_json, status)');
+  const now = Date.UTC(2025, 0, 1, 12);
+  const insert = sqlite.prepare('insert into local_runtime_background_tasks values (?, ?, ?, ?)');
+  for (let i = 0; i < 85; i++) {
+    insert.run('busy', now - 1000 + i, JSON.stringify({kind: 'job', description: 'failure ' + i, lastError: 'test'}), 'failed');
+  }
+  for (let i = 0; i < 10; i++) insert.run('other-' + i, now - 5000 - i, '{}', 'failed');
+  insert.run('busy', now - 7 * 3600000, '{}', 'failed'); // out of the reporting window
+  insert.run('busy', now, '{}', 'succeeded');
+  const core = require('../src/gateway/db-core');
+  const db = { ...core, recentSessionActivity: () => [], pending: () => [],
+    query: (sql, args) => sqlite.prepare(sql).all(...args) };
+  const module = { exports: {} };
+  const source = fs.readFileSync(path.join(__dirname, '../src/gateway/brief.js'), 'utf8');
+  vm.runInNewContext(source, { module, require: () => db });
+  const report = module.exports.brief({ now });
+  const counts = Array.from(report.taskFailures, t => [t.sessionId, t.failures]);
+  assert.deepEqual(counts, [['busy', 85], ...Array.from({length: 9}, (_, i) => ['other-' + i, 1])]);
+  assert.equal(report.taskFailures[0].description, 'failure 84');
+  assert.equal(report.taskFailures[0].kind, 'job');
+  assert.equal(report.taskFailures[0].lastError, 'test');
+  assert.match(report.headline, /11 个会话有后台任务失败/);
+});
