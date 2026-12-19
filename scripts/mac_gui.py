@@ -518,7 +518,6 @@ def cmd_focused_window(pid):
     if err != 0 or not v.value:
         print(f"取焦点窗口失败: err={err}")
         return
-    pos = ax.AXValueCreate(ctypes.c_void_p(0)) if hasattr(ax, "AXValueCreate") else None
     pk = cfstr("AXPosition")
     pv = ctypes.c_void_p()
     ax.AXUIElementCopyAttributeValue(v, pk, ctypes.byref(pv))

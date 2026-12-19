@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 移除 `scripts/mac_gui.py` 中参数不匹配且未使用的 `AXValueCreate` 死调用，消除潜在 ctypes FFI 崩溃隐患。
+- 加固 `stdio-server.js` 有界 UTF-8 帧解析与批处理上限、`miniapp-remote-proxy.js` 回环默认绑定与 Token 鉴权（含 IPv6/IPv4-mapped 回环校验、非 101 升级响应 `502` 关闭与单次 socket 错误监听），以及 `cdp-transport.js` 分块 UTF-8 探测上限。
+- 加固 `resume-store.js` 与 `watch-io.js` 原子临时文件写入（`crypto.randomBytes(6)` 后缀、`wx` 独占创建与异常清理）。
+- CI 增加 `concurrency` 取消、`'refactor/*'` 分支触发与静态校验步骤（`node --check`、`py_compile`、`swiftc -typecheck`）。
+
 ## [0.3.1] - 2026-12-06
 
 ### Added
