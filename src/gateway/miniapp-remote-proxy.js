@@ -1,3 +1,5 @@
+'use strict';
+
 /**
  * MiniMax Bot Remote Access Gateway
  *
@@ -7,12 +9,88 @@
  * from LAN (phones/tablets) and remote tunnels.
  */
 
-const http = require('http');
+const crypto = require('node:crypto');
+const http = require('node:http');
+
+const IPV4_LOOPBACK_RE = /^127\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const IPV6_LOOPBACK_SET = new Set(['::1', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1']);
 
 let cachedPort = null;
 let cachedToken = null;
 let lastDiscoveryAt = 0;
 let discoveryPromise = null;
+
+function isLoopbackHost(host) {
+  if (!host || typeof host !== 'string') return false;
+  let normalized = host.trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized.startsWith('[') && normalized.endsWith(']')) {
+    normalized = normalized.slice(1, -1);
+  }
+  if (normalized === 'localhost' || IPV6_LOOPBACK_SET.has(normalized)) {
+    return true;
+  }
+  return IPV4_LOOPBACK_RE.test(normalized);
+}
+
+function timingSafeTokenEqual(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  const providedBuf = Buffer.from(provided, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (providedBuf.length === 0 || providedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
+function extractAuthToken(req) {
+  const headerToken = req.headers['x-minimax-proxy-token'];
+  if (typeof headerToken === 'string' && headerToken.length > 0) {
+    return { token: headerToken, source: 'header' };
+  }
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string') {
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (match && match[1]) {
+      return { token: match[1].trim(), source: 'bearer' };
+    }
+  }
+  return { token: '', source: null };
+}
+
+function sanitizeProxyHeaders(headers, authToken) {
+  const next = { ...headers };
+  delete next['x-minimax-proxy-token'];
+  if (authToken && typeof next.authorization === 'string') {
+    const match = next.authorization.match(/^Bearer\s+(.+)$/i);
+    if (match && timingSafeTokenEqual(match[1].trim(), authToken)) {
+      delete next.authorization;
+    }
+  }
+  return next;
+}
+
+function sanitizeUpgradeResponseHeaders(headers) {
+  const blocked = new Set([
+    'keep-alive',
+    'proxy-authenticate',
+    'proxy-authorization',
+    'te',
+    'trailer',
+    'transfer-encoding',
+  ]);
+  const lines = [];
+  for (const [key, value] of Object.entries(headers || {})) {
+    if (!key) continue;
+    const lower = key.toLowerCase();
+    if (blocked.has(lower)) continue;
+    const cleanKey = key.replace(/[\r\n]/g, '');
+    const values = Array.isArray(value) ? value : [value];
+    for (const item of values) {
+      if (item === undefined || item === null) continue;
+      lines.push(`${cleanKey}: ${String(item).replace(/[\r\n]/g, '')}`);
+    }
+  }
+  return lines;
+}
 
 async function discoverTarget(forceRefresh = false) {
   const now = Date.now();
@@ -26,10 +104,12 @@ async function discoverTarget(forceRefresh = false) {
 
   discoveryPromise = (async () => {
     try {
-      const r = await fetch('http://127.0.0.1:9223/json/list');
+      const r = await fetch('http://127.0.0.1:9223/json/list', {
+        signal: AbortSignal.timeout(5000),
+      });
       if (!r.ok) throw new Error(`CDP unreachable (status ${r.status})`);
       const targets = await r.json();
-      
+
       const botTarget = targets.find(t => t.url && t.url.includes('/bot'));
       if (!botTarget) {
         throw new Error('MiniMax Bot webview target not currently open or found in CDP');
@@ -41,8 +121,16 @@ async function discoverTarget(forceRefresh = false) {
 
       const token = await new Promise((resolve, reject) => {
         const ws = new WebSocket(wsUrl);
+        const cleanup = () => {
+          clearTimeout(timer);
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+        };
         const timer = setTimeout(() => {
-          ws.close();
+          cleanup();
+          try { ws.close(); } catch {}
           reject(new Error('Timeout capturing loopback token from CDP'));
         }, 5000);
 
@@ -61,10 +149,10 @@ async function discoverTarget(forceRefresh = false) {
               }));
             }
             if (msg.method === 'Network.requestWillBeSentExtraInfo') {
-              clearTimeout(timer);
               const headers = msg.params.headers || {};
               const captured = headers['x-mavis-miniapp-token'] || headers['X-Mavis-Miniapp-Token'];
-              ws.close();
+              cleanup();
+              try { ws.close(); } catch {}
               if (captured) {
                 resolve(captured);
               } else {
@@ -72,15 +160,21 @@ async function discoverTarget(forceRefresh = false) {
               }
             }
           } catch (e) {
-            clearTimeout(timer);
-            ws.close();
+            cleanup();
+            try { ws.close(); } catch {}
             reject(e);
           }
         };
 
         ws.onerror = (err) => {
-          clearTimeout(timer);
+          cleanup();
+          try { ws.close(); } catch {}
           reject(err);
+        };
+
+        ws.onclose = () => {
+          cleanup();
+          reject(new Error('CDP WebSocket closed before capturing token'));
         };
       });
 
@@ -96,8 +190,28 @@ async function discoverTarget(forceRefresh = false) {
   return discoveryPromise;
 }
 
-function createProxyServer(listenPort = 18888, listenHost = '0.0.0.0') {
+async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', options = {}) {
+  const authToken = options.authToken ?? process.env.MINIMAX_PROXY_TOKEN ?? '';
+  const discover = options.discover ?? discoverTarget;
+
+  if (!isLoopbackHost(listenHost) && !authToken) {
+    throw new Error('Refusing to bind MiniMax remote proxy on non-loopback host without MINIMAX_PROXY_TOKEN');
+  }
+
+  const isAuthorized = (req) => {
+    if (!authToken) return { ok: true, source: null };
+    const { token, source } = extractAuthToken(req);
+    return { ok: timingSafeTokenEqual(token, authToken), source };
+  };
+
   const server = http.createServer(async (req, res) => {
+    const auth = isAuthorized(req);
+    if (!auth.ok) {
+      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'unauthorized', message: 'Unauthorized' }));
+      return;
+    }
+
     // Top-level redirect
     if (req.url === '/' || req.url === '') {
       res.writeHead(302, { Location: '/bot' });
@@ -107,12 +221,13 @@ function createProxyServer(listenPort = 18888, listenHost = '0.0.0.0') {
 
     let targetInfo;
     try {
-      targetInfo = await discoverTarget();
+      targetInfo = await discover();
     } catch (err) {
+      console.error('[MiniMax Bot Remote Proxy] Discovery failed:', err?.message || err);
       res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
         error: 'miniapp_unavailable',
-        message: 'MiniMax Bot is not currently running in MiniMax Code desktop app: ' + err.message
+        message: 'Upstream MiniMax Bot target unavailable'
       }));
       return;
     }
@@ -120,7 +235,7 @@ function createProxyServer(listenPort = 18888, listenHost = '0.0.0.0') {
     const { port, token } = targetInfo;
 
     const proxyHeaders = {
-      ...req.headers,
+      ...sanitizeProxyHeaders(req.headers, authToken, auth.source),
       host: `127.0.0.1:${port}`,
       'x-mavis-miniapp-token': token,
     };
@@ -128,7 +243,7 @@ function createProxyServer(listenPort = 18888, listenHost = '0.0.0.0') {
     // Delete hop-by-hop headers that should not be forwarded
     delete proxyHeaders['accept-encoding']; // let raw pass through for simple debugging if needed
 
-    const options = {
+    const reqOptions = {
       hostname: '127.0.0.1',
       port: Number(port),
       path: req.url,
@@ -136,7 +251,7 @@ function createProxyServer(listenPort = 18888, listenHost = '0.0.0.0') {
       headers: proxyHeaders,
     };
 
-    const proxyReq = http.request(options, (proxyRes) => {
+    const proxyReq = http.request(reqOptions, (proxyRes) => {
       // If unauthorized, token might have refreshed
       if (proxyRes.statusCode === 401) {
         cachedToken = null;
@@ -159,11 +274,12 @@ function createProxyServer(listenPort = 18888, listenHost = '0.0.0.0') {
     });
 
     proxyReq.on('error', (err) => {
+      console.error('[MiniMax Bot Remote Proxy] Upstream error:', err?.message || err);
       cachedPort = null;
       cachedToken = null;
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'bad_gateway', message: err.message }));
+        res.end(JSON.stringify({ error: 'bad_gateway', message: 'Bad gateway' }));
       }
     });
 
@@ -171,24 +287,70 @@ function createProxyServer(listenPort = 18888, listenHost = '0.0.0.0') {
   });
 
   server.on('upgrade', async (req, socket, head) => {
+    let clientClosed = false;
+    let activeProxyReq = null;
+    let activeProxySocket = null;
+
+    const handleSocketError = () => {
+      if (activeProxyReq) activeProxyReq.destroy();
+      if (activeProxySocket) activeProxySocket.destroy();
+    };
+
+    socket.on('error', handleSocketError);
+    socket.on('close', () => {
+      clientClosed = true;
+    });
+
+    const auth = isAuthorized(req);
+    if (!auth.ok) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
     try {
-      const { port, token } = await discoverTarget();
+      const { port, token } = await discover();
+      if (clientClosed || socket.destroyed) return;
+
       const proxyReq = http.request({
         hostname: '127.0.0.1',
         port: Number(port),
         path: req.url,
         method: req.method,
         headers: {
-          ...req.headers,
+          ...sanitizeProxyHeaders(req.headers, authToken, auth.source),
           host: `127.0.0.1:${port}`,
           'x-mavis-miniapp-token': token,
         }
       });
+      activeProxyReq = proxyReq;
+
+      proxyReq.setTimeout(10000, () => {
+        proxyReq.destroy(new Error('Upstream upgrade timeout'));
+      });
+
+      proxyReq.on('response', (proxyRes) => {
+        proxyRes.resume();
+        if (proxyRes.statusCode === 401) cachedToken = null;
+        if (!socket.destroyed) {
+          socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+        }
+      });
 
       proxyReq.on('upgrade', (proxyRes, proxySocket, proxyHead) => {
-        socket.write(`HTTP/1.1 101 Switching Protocols\r\n` +
-          Object.keys(proxyRes.headers).map(k => `${k}: ${proxyRes.headers[k]}`).join('\r\n') +
-          '\r\n\r\n');
+        activeProxySocket = proxySocket;
+        proxySocket.on('error', () => socket.destroy());
+
+        const extraHeaders = sanitizeUpgradeResponseHeaders(proxyRes.headers);
+        const headerBlock = extraHeaders.length
+          ? `HTTP/1.1 101 Switching Protocols\r\n${extraHeaders.join('\r\n')}\r\n\r\n`
+          : 'HTTP/1.1 101 Switching Protocols\r\n\r\n';
+        socket.write(headerBlock);
+
+        if (head && head.length) proxySocket.write(head);
+        if (proxyHead && proxyHead.length) socket.write(proxyHead);
+
         proxySocket.pipe(socket);
         socket.pipe(proxySocket);
       });
@@ -203,8 +365,10 @@ function createProxyServer(listenPort = 18888, listenHost = '0.0.0.0') {
     }
   });
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
     server.listen(listenPort, listenHost, () => {
+      server.removeListener('error', reject);
       resolve(server);
     });
   });
@@ -212,12 +376,13 @@ function createProxyServer(listenPort = 18888, listenHost = '0.0.0.0') {
 
 if (require.main === module) {
   const PORT = parseInt(process.env.PORT || '18888', 10);
-  createProxyServer(PORT, '0.0.0.0').then(() => {
-    console.log(`[MiniMax Bot Remote Proxy] Running on http://0.0.0.0:${PORT}`);
+  const HOST = process.env.MINIMAX_PROXY_HOST || '127.0.0.1';
+  createProxyServer(PORT, HOST).then(() => {
+    console.log(`[MiniMax Bot Remote Proxy] Running on http://${HOST}:${PORT}`);
   }).catch((err) => {
     console.error('[MiniMax Bot Remote Proxy] Failed to start:', err);
     process.exit(1);
   });
 }
 
-module.exports = { createProxyServer, discoverTarget };
+module.exports = { createProxyServer, discoverTarget, isLoopbackHost };

@@ -56,6 +56,7 @@ class OpenRouterClient {
       try {
         const res = await fetch(`${this.baseUrl}/chat/completions`, {
           method: 'POST',
+          signal: AbortSignal.timeout(30000),
           headers: {
             'Authorization': `Bearer ${key}`,
             'Content-Type': 'application/json',

@@ -3,6 +3,7 @@
  * watch-io.js — 主动巡检的策略持久化、状态读写、快照采集与事件/报告落盘。
  */
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -21,7 +22,29 @@ const MAX_EVENT_BYTES = 1024 * 1024;
 const EMIT_TTL_MS = 24 * 3600 * 1000;
 
 function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasDangerousKeys(obj) {
+  if (!isPlainObject(obj)) return false;
+  return Object.prototype.hasOwnProperty.call(obj, '__proto__')
+    || Object.prototype.hasOwnProperty.call(obj, 'constructor')
+    || Object.prototype.hasOwnProperty.call(obj, 'prototype');
+}
+
+function writeFileAtomic(filePath, content, mode = 0o600) {
+  const suffix = crypto.randomBytes(6).toString('hex');
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${suffix}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode, flag: 'wx' });
+    try { fs.chmodSync(tmpPath, mode); } catch {}
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
 }
 
 function stripNullish(obj) {

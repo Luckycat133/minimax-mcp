@@ -8,6 +8,7 @@ const http = require('node:http');
 
 const DEFAULT_CDP_PORTS = [9223, 9222, 9224];
 const DEFAULT_TIMEOUT_MS = 5000;
+const MAX_PROBE_BYTES = 4 * 1024 * 1024;
 
 class MiniMaxCDPTransport {
   constructor(options = {}) {
@@ -42,24 +43,44 @@ class MiniMaxCDPTransport {
 
   async probePort(port) {
     return new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
       const req = http.get(`http://127.0.0.1:${port}/json/list`, { timeout: 1500 }, (res) => {
-        let raw = '';
-        res.on('data', (chunk) => { raw += chunk; });
+        const chunks = [];
+        let totalBytes = 0;
+        res.on('data', (chunk) => {
+          if (settled) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.length;
+          if (totalBytes > MAX_PROBE_BYTES) {
+            req.destroy();
+            finish({ ok: false, port });
+            return;
+          }
+          chunks.push(buf);
+        });
         res.on('end', () => {
+          if (settled) return;
           try {
+            const raw = Buffer.concat(chunks, totalBytes).toString('utf8');
             const list = JSON.parse(raw);
             if (Array.isArray(list)) {
-              resolve({ ok: true, port, list });
+              finish({ ok: true, port, list });
               return;
             }
           } catch {}
-          resolve({ ok: false, port });
+          finish({ ok: false, port });
         });
+        res.on('error', () => finish({ ok: false, port }));
       });
-      req.on('error', () => resolve({ ok: false, port }));
+      req.on('error', () => finish({ ok: false, port }));
       req.on('timeout', () => {
         req.destroy();
-        resolve({ ok: false, port });
+        finish({ ok: false, port });
       });
     });
   }

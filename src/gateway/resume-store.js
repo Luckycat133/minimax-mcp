@@ -3,6 +3,7 @@
  * resume-store.js — 断点续传历史持久化、Bot 注册表读取与受限会话扫描（严格只读 SQLite）。
  */
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -32,10 +33,23 @@ function loadHistory() {
   return { lastResetCheck: 0, resumed: {} };
 }
 
+function writeFileAtomic(filePath, content, mode = 0o600) {
+  const suffix = crypto.randomBytes(6).toString('hex');
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${suffix}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode, flag: 'wx' });
+    try { fs.chmodSync(tmpPath, mode); } catch {}
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
 function saveHistory(history) {
   try {
-    fs.mkdirSync(stateDir(), { recursive: true });
-    fs.writeFileSync(historyFilePath(), `${JSON.stringify(history, null, 2)}\n`);
+    fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+    writeFileAtomic(historyFilePath(), `${JSON.stringify(history, null, 2)}\n`, 0o600);
   } catch { /* 持久化失败不阻断主流程 */ }
 }
 
