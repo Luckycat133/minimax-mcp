@@ -12,6 +12,7 @@ const { createSuite } = require('./helpers/check-runner');
 
 const ROOT = path.join(__dirname, '..');
 const { TOOLS, TOOL_NAMES, CONTRACT_VERSION, SERVER_INFO, PROTOCOL_VERSIONS, READONLY } = require(path.join(ROOT, 'src/mcp'));
+const { validateArgs } = require('../src/mcp/validate');
 const { ALL_TOOLS } = require(path.join(ROOT, 'src/mcp/tools'));
 const { LEGACY_TOOLS, isKnownTool } = require(path.join(ROOT, 'src/mcp/handler'));
 const ann = require(path.join(ROOT, 'src/mcp/annotations'));
@@ -48,6 +49,24 @@ check('每个工具的 inputSchema 都是合法 object schema', () => {
       assert.ok(t.inputSchema.properties[r], `${t.name} required 里的 ${r} 不在 properties`);
     }
   }
+});
+
+check('Bot 消息与嵌套卡片文本按 Unicode 码点执行 schema 长度限制', () => {
+  const bot = TOOLS.find(t => t.name === 'minimax_bot');
+  const text = '𠀀'.repeat(49999) + '。';
+  assert.deepStrictEqual(validateArgs(bot, { text }).errors, []);
+  assert.deepStrictEqual(validateArgs(bot, { text: text + '🙂' }).errors,
+    ['text 长度不能大于 50000（当前 50001）']);
+  const answer = otherText => ({ answers: [{ stepId: 'a', selectedOptionIds: [], otherText }] });
+  // 组合音标计为独立码点，不按屏幕上看到的字形计数。
+  const other = '🙂'.repeat(4094) + 'e\u0301';
+  assert.deepStrictEqual(validateArgs(bot, answer(other)).errors, []);
+  assert.deepStrictEqual(validateArgs(bot, answer(other + 'x')).errors,
+    ['answers[0].otherText 长度不能大于 4096（当前 4097）']);
+  const pair = { inputSchema: { properties: { value: { type: 'string', minLength: 2 } } } };
+  assert.deepStrictEqual(validateArgs(pair, { value: '🙂' }).errors,
+    ['value 长度不能小于 2（当前 1）']);
+  assert.deepStrictEqual(validateArgs(pair, { value: '🙂a' }).errors, []);
 });
 
 check('危险工具默认不动作', () => {

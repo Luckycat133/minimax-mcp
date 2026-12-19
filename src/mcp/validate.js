@@ -63,11 +63,16 @@ function checkValue(schema, value, path, errors) {
   }
 
   if (typeof value === 'string') {
-    if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
-      errors.push(`${path} 长度不能小于 ${schema.minLength}（当前 ${value.length}）`);
-    }
-    if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) {
-      errors.push(`${path} 长度不能大于 ${schema.maxLength}（当前 ${value.length}）`);
+    if (typeof schema.minLength === 'number' || typeof schema.maxLength === 'number') {
+      // JSON Schema length is in Unicode code points, not UTF-16 code units.
+      let length = 0;
+      for (const _ of value) length++;
+      if (typeof schema.minLength === 'number' && length < schema.minLength) {
+        errors.push(`${path} 长度不能小于 ${schema.minLength}（当前 ${length}）`);
+      }
+      if (typeof schema.maxLength === 'number' && length > schema.maxLength) {
+        errors.push(`${path} 长度不能大于 ${schema.maxLength}（当前 ${length}）`);
+      }
     }
     if (schema.pattern && !new RegExp(schema.pattern).test(value)) {
       errors.push(`${path} 不符合格式 ${schema.pattern}`);
