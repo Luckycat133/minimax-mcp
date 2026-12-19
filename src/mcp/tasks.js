@@ -13,6 +13,7 @@
  */
 
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { isPlainObject } = require('./validate');
@@ -23,22 +24,37 @@ const STORE_PATH = path.join(
 );
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'canceled']);
 
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 const isTaskRecord = isPlainObject;
 
 /** working → completed | failed | canceled */
 function load() {
   try {
     const parsed = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
-    return isPlainObject(parsed) ? parsed : {};
+    if (!isPlainObject(parsed)) return {};
+    const clean = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (DANGEROUS_KEYS.has(k)) continue;
+      clean[k] = v;
+    }
+    return clean;
   } catch {
     return {};
   }
 }
 
 function save(tasks) {
-  fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true });
-  const tmp = `${STORE_PATH}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(tasks, null, 2)}\n`, { mode: 0o600 });
+  const dir = path.dirname(STORE_PATH);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const nonce = crypto.randomBytes(6).toString('hex');
+  const tmp = `${STORE_PATH}.${process.pid}.${nonce}.tmp`;
+  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+  try {
+    fs.writeFileSync(fd, `${JSON.stringify(tasks, null, 2)}\n`, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmp, STORE_PATH);
 }
 

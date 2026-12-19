@@ -5,7 +5,6 @@
  * 实现 MCP 2024-11-05 必需方法：initialize / tools/list / tools/call / ping。
  */
 
-const readline = require('node:readline');
 const { TOOLS } = require('./tools');
 const { SERVER_INFO, PROTOCOL_VERSIONS } = require('./contract');
 const { callTool, isKnownTool, setTasksEnabled, errorMessage } = require('./handler');
@@ -17,6 +16,106 @@ let pollerStarted = false;
 
 /** 旧 Tasks 草案的 experimental 能力键：客户端须在此键显式选入，服务端回告同一键。 */
 const EXPERIMENTAL_TASKS = 'io.modelcontextprotocol/tasks';
+
+const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
+const MAX_BATCH_SIZE = 128;
+
+/**
+ * 有界 UTF-8 行解码器：按 Buffer 累积，避免跨 chunk 拆分多字节 CJK/emoji 损坏，
+ * 超出 maxLineBytes 时丢弃并跳过到下一个 \n，防止单行无换行载荷打爆内存。
+ */
+class StdioLineDecoder {
+  constructor({ maxLineBytes = DEFAULT_MAX_LINE_BYTES, onLine, onError } = {}) {
+    this.maxLineBytes = maxLineBytes;
+    this.onLine = onLine;
+    this.onError = onError;
+    this.chunks = [];
+    this.bytes = 0;
+    this.skipUntilNewline = false;
+  }
+
+  _emitLine(buf) {
+    const clean = buf.length > 0 && buf[buf.length - 1] === 0x0d
+      ? buf.subarray(0, buf.length - 1)
+      : buf;
+    const text = clean.toString('utf8');
+    if (typeof this.onLine === 'function') this.onLine(text);
+  }
+
+  _emitOversized() {
+    this.chunks = [];
+    this.bytes = 0;
+    this.skipUntilNewline = true;
+    if (typeof this.onError === 'function') {
+      this.onError(new Error('请求体积超过上限'));
+    }
+  }
+
+  push(chunk) {
+    if (!chunk || chunk.length === 0) return;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    let offset = 0;
+
+    while (offset < buf.length) {
+      const nlIdx = buf.indexOf(0x0a, offset);
+      if (nlIdx === -1) {
+        const part = buf.subarray(offset);
+        if (this.skipUntilNewline) return;
+        // Allow up to 1 extra byte in buffer in case it is a trailing \r right before \n in next chunk.
+        if (this.bytes + part.length > this.maxLineBytes + 1) {
+          this._emitOversized();
+          return;
+        }
+        this.chunks.push(part);
+        this.bytes += part.length;
+        return;
+      }
+
+      const part = buf.subarray(offset, nlIdx);
+      offset = nlIdx + 1;
+
+      if (this.skipUntilNewline) {
+        this.skipUntilNewline = false;
+        this.chunks = [];
+        this.bytes = 0;
+        continue;
+      }
+
+      const rawBuf = this.chunks.length === 0
+        ? part
+        : Buffer.concat([...this.chunks, part], this.bytes + part.length);
+      this.chunks = [];
+      this.bytes = 0;
+
+      const lineBuf = rawBuf.length > 0 && rawBuf[rawBuf.length - 1] === 0x0d
+        ? rawBuf.subarray(0, rawBuf.length - 1)
+        : rawBuf;
+      if (lineBuf.length > this.maxLineBytes) {
+        if (typeof this.onError === 'function') {
+          this.onError(new Error('请求体积超过上限'));
+        }
+        continue;
+      }
+
+      this._emitLine(lineBuf);
+    }
+  }
+
+  flush() {
+    if (this.skipUntilNewline) {
+      this.skipUntilNewline = false;
+      this.chunks = [];
+      this.bytes = 0;
+      return;
+    }
+    if (this.bytes > 0) {
+      const lineBuf = Buffer.concat(this.chunks, this.bytes);
+      this.chunks = [];
+      this.bytes = 0;
+      this._emitLine(lineBuf);
+    }
+  }
+}
 
 function rpcResult(id, result) {
   return { jsonrpc: '2.0', id, result };
@@ -170,9 +269,7 @@ async function handle(message, ctx = CTX) {
 }
 
 function startStdioServer() {
-  const rl = readline.createInterface({ input: process.stdin, terminal: false });
-
-  rl.on('line', (line) => {
+  const dispatchLine = (line) => {
     const text = line.trim();
     if (!text) return;
     let message;
@@ -184,6 +281,10 @@ function startStdioServer() {
     }
     if (Array.isArray(message) && message.length === 0) {
       writeJson(rpcError(null, -32600, '无效的 JSON-RPC 批处理请求'));
+      return;
+    }
+    if (Array.isArray(message) && message.length > MAX_BATCH_SIZE) {
+      writeJson(rpcError(null, -32600, 'JSON-RPC 批处理请求数量超过上限'));
       return;
     }
     const batch = Array.isArray(message) ? message : [message];
@@ -198,11 +299,21 @@ function startStdioServer() {
           writeJson(rpcError(id, -32603, errorMessage(err)));
         });
     }
+  };
+
+  const decoder = new StdioLineDecoder({
+    onLine: dispatchLine,
+    onError: () => writeJson(rpcError(null, -32600, '请求体积超过上限')),
   });
 
-  rl.on('close', () => process.exit(0));
+  process.stdin.on('data', (chunk) => decoder.push(chunk));
+  process.stdin.on('end', () => {
+    decoder.flush();
+    process.exit(0);
+  });
+  process.stdin.on('close', () => process.exit(0));
   process.on('SIGINT', () => process.exit(0));
   process.on('SIGTERM', () => process.exit(0));
 }
 
-module.exports = { startStdioServer, handle, negotiateProtocol, emit, inflight };
+module.exports = { startStdioServer, handle, negotiateProtocol, emit, inflight, StdioLineDecoder, MAX_BATCH_SIZE };
