@@ -77,10 +77,19 @@ async function dispatch(name, args = {}, ctx = null) {
         const plans = require('../gateway/resume').loadNativeAutoResumeMap();
         s.recovery = { nativePendingPlans: plans.size };
         if (s.quota.isLimited === true || brQuotaErrors > 0) {
+          const liveQuotaLimited = s.quota.isLimited === true;
+          const reason = liveQuotaLimited
+            ? 'quota_limited'
+            : brQuotaErrors > 0
+              ? 'historical_quota_error'
+              : s.quota.isLimited === false
+                ? 'quota_available'
+                : 'quota_unknown';
           s.wakeup = {
             shouldSchedule: false,
-            reason: s.quota.isLimited === true ? 'quota_limited'
-              : s.quota.isLimited === false ? 'quota_available' : 'quota_unknown',
+            reason,
+            liveQuotaLimited,
+            historicalQuotaErrors: brQuotaErrors,
             resetAtMs: s.quota.resetAtMs,
             waitSeconds: s.quota.waitSeconds,
             instruction: '区分五小时和周额度；2056 不证明周额度耗尽。保留原任务并尊重用户暂停；已存在的原生恢复由客户端负责，不据此新建定时器、追加指导或重复派发。',

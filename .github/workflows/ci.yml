@@ -26,6 +26,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
+      - name: Run static syntax and type checks
+        run: |
+          git ls-files '*.js' | xargs -r node --check
+          python3 -m py_compile scripts/mac_gui.py
+          swiftc -typecheck scripts/ocr.swift
       - name: Run isolated stdio and fixture tests
         env:
           MINIMAX_MCP_HOME: ${{ runner.temp }}/minimax-mcp

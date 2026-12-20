@@ -41,27 +41,44 @@ function timingSafeTokenEqual(provided, expected) {
   return crypto.timingSafeEqual(providedBuf, expectedBuf);
 }
 
+function firstHeaderValue(value) {
+  if (Array.isArray(value)) {
+    return typeof value[0] === 'string' ? value[0] : '';
+  }
+  return typeof value === 'string' ? value : '';
+}
+
+function parseBearerToken(authHeader) {
+  const raw = firstHeaderValue(authHeader).trim();
+  if (!raw) return null;
+  const parts = raw.split(/\s+/);
+  if (parts.length !== 2 || parts[0].toLowerCase() !== 'bearer' || !parts[1]) {
+    return { malformed: true, token: '' };
+  }
+  return { malformed: false, token: parts[1] };
+}
+
 function extractAuthToken(req) {
-  const headerToken = req.headers['x-minimax-proxy-token'];
-  if (typeof headerToken === 'string' && headerToken.length > 0) {
-    return { token: headerToken, source: 'header' };
+  const headerToken = firstHeaderValue(req.headers['x-minimax-proxy-token']);
+  if (headerToken.length > 0) {
+    return { token: headerToken, source: 'header', malformed: false };
   }
-  const authHeader = req.headers.authorization;
-  if (typeof authHeader === 'string') {
-    const match = authHeader.match(/^Bearer\s+(.+)$/i);
-    if (match && match[1]) {
-      return { token: match[1].trim(), source: 'bearer' };
+  if (req.headers.authorization !== undefined) {
+    const parsed = parseBearerToken(req.headers.authorization);
+    if (parsed && !parsed.malformed) {
+      return { token: parsed.token, source: 'bearer', malformed: false };
     }
+    return { token: '', source: 'bearer', malformed: true };
   }
-  return { token: '', source: null };
+  return { token: '', source: null, malformed: false };
 }
 
 function sanitizeProxyHeaders(headers, authToken) {
   const next = { ...headers };
   delete next['x-minimax-proxy-token'];
-  if (authToken && typeof next.authorization === 'string') {
-    const match = next.authorization.match(/^Bearer\s+(.+)$/i);
-    if (match && timingSafeTokenEqual(match[1].trim(), authToken)) {
+  if (authToken && next.authorization !== undefined) {
+    const parsed = parseBearerToken(next.authorization);
+    if (parsed && !parsed.malformed && timingSafeTokenEqual(parsed.token, authToken)) {
       delete next.authorization;
     }
   }
