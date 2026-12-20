@@ -207,6 +207,10 @@ class MiniMaxCDPTransport {
       returnByValue: true,
       awaitPromise: true,
     });
+    if (res?.exceptionDetails) {
+      const desc = res.exceptionDetails.text || res.exceptionDetails.exception?.description || 'CDP evaluation exception';
+      throw new Error(`CDP evaluate failed: ${desc}`);
+    }
     return res?.result ? res.result.value : null;
   }
 

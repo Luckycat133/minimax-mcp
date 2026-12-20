@@ -85,6 +85,33 @@ function sanitizeProxyHeaders(headers, authToken) {
   return next;
 }
 
+const HOP_BY_HOP_RESPONSE_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+
+function sanitizeResponseHeaders(headers) {
+  const out = {};
+  for (const [key, value] of Object.entries(headers || {})) {
+    if (!key) continue;
+    const lower = key.toLowerCase();
+    if (HOP_BY_HOP_RESPONSE_HEADERS.has(lower)) continue;
+    if (/[\r\n]/.test(key)) continue;
+    if (Array.isArray(value)) {
+      out[key] = value.map((v) => String(v).replace(/[\r\n]/g, ''));
+    } else if (value !== undefined && value !== null) {
+      out[key] = String(value).replace(/[\r\n]/g, '');
+    }
+  }
+  return out;
+}
+
 function sanitizeUpgradeResponseHeaders(headers) {
   const blocked = new Set([
     'keep-alive',
@@ -275,16 +302,17 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
       }
 
       // Handle SSE and stream responses
+      const safeHeaders = sanitizeResponseHeaders(proxyRes.headers);
       const isSse = (proxyRes.headers['content-type'] || '').includes('text/event-stream');
       if (isSse) {
         res.writeHead(proxyRes.statusCode, {
-          ...proxyRes.headers,
+          ...safeHeaders,
           'cache-control': 'no-cache, no-transform',
           'connection': 'keep-alive',
           'x-accel-buffering': 'no',
         });
       } else {
-        res.writeHead(proxyRes.statusCode, proxyRes.headers);
+        res.writeHead(proxyRes.statusCode, safeHeaders);
       }
 
       proxyRes.pipe(res);
