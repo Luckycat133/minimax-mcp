@@ -73,13 +73,17 @@ function extractAuthToken(req) {
   return { token: '', source: null, malformed: false };
 }
 
-function sanitizeProxyHeaders(headers, authToken) {
+function sanitizeProxyHeaders(headers, authToken, authSource = null) {
   const next = { ...headers };
   delete next['x-minimax-proxy-token'];
-  if (authToken && next.authorization !== undefined) {
-    const parsed = parseBearerToken(next.authorization);
-    if (parsed && !parsed.malformed && timingSafeTokenEqual(parsed.token, authToken)) {
+  if (next.authorization !== undefined) {
+    if (authSource === 'bearer') {
       delete next.authorization;
+    } else if (authToken) {
+      const parsed = parseBearerToken(next.authorization);
+      if (parsed && !parsed.malformed && timingSafeTokenEqual(parsed.token, authToken)) {
+        delete next.authorization;
+      }
     }
   }
   return next;
@@ -136,7 +140,27 @@ function sanitizeUpgradeResponseHeaders(headers) {
   return lines;
 }
 
-async function discoverTarget(forceRefresh = false) {
+function getCandidateCdpPorts(overridePort) {
+  const ports = [];
+  const pushPort = (val) => {
+    const n = Number(val);
+    if (Number.isInteger(n) && n > 0 && n <= 65535 && !ports.includes(n)) {
+      ports.push(n);
+    }
+  };
+  pushPort(overridePort);
+  if (process.env.MINIMAX_CDP_PORT) {
+    for (const part of String(process.env.MINIMAX_CDP_PORT).split(',')) {
+      pushPort(part.trim());
+    }
+  }
+  for (const fallback of [9223, 9222, 9229]) {
+    pushPort(fallback);
+  }
+  return ports;
+}
+
+async function discoverTarget(forceRefresh = false, options = {}) {
   const now = Date.now();
   if (!forceRefresh && cachedPort && cachedToken && (now - lastDiscoveryAt < 60000)) {
     return { port: cachedPort, token: cachedToken };
@@ -148,11 +172,27 @@ async function discoverTarget(forceRefresh = false) {
 
   discoveryPromise = (async () => {
     try {
-      const r = await fetch('http://127.0.0.1:9223/json/list', {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!r.ok) throw new Error(`CDP unreachable (status ${r.status})`);
-      const targets = await r.json();
+      const candidatePorts = getCandidateCdpPorts(options.cdpPort);
+      let targets = null;
+      let lastErr = null;
+      for (const cdpPort of candidatePorts) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${cdpPort}/json/list`, {
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!r.ok) {
+            lastErr = new Error(`CDP unreachable on port ${cdpPort} (status ${r.status})`);
+            continue;
+          }
+          targets = await r.json();
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!Array.isArray(targets)) {
+        throw lastErr || new Error('CDP unreachable on candidate ports');
+      }
 
       const botTarget = targets.find(t => t.url && t.url.includes('/bot'));
       if (!botTarget) {

@@ -22,7 +22,8 @@ function sh(cmd, args, cwd) {
 function copyServerFiles(serverDir) {
   const [pack] = JSON.parse(sh('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], ROOT));
   const groups = new Map();
-  const files = new Set([...pack.files.map((file) => file.path), 'AGENTS.md', 'glama.json']);
+  const optionalMetadata = ['AGENTS.md', 'glama.json'].filter((rel) => fs.existsSync(path.join(ROOT, rel)));
+  const files = new Set([...pack.files.map((file) => file.path), ...optionalMetadata]);
   for (const file of files) {
     const dest = path.join(serverDir, path.dirname(file));
     if (!groups.has(dest)) groups.set(dest, []);

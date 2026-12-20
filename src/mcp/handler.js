@@ -279,8 +279,10 @@ async function dispatch(name, args = {}, ctx = null) {
         if (action === 'activate') {
           let debug;
           if (args.relaunchWithDebug) {
-            const { launchWithDebug } = require(path.join(__dirname, '..', '..', 'scripts', 'launch-with-debug'));
-            debug = await launchWithDebug();
+            const relaunch = typeof agent.relaunchWithDebug === 'function'
+              ? agent.relaunchWithDebug
+              : () => require(path.join(__dirname, '..', '..', 'scripts', 'launch-with-debug')).launchWithDebug();
+            debug = await relaunch();
             if (!debug.ok) return fail(`挂载调试端口重启失败: ${debug.error}`);
           }
           const activated = await agent.activate(ctx);
