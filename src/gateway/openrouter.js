@@ -7,7 +7,7 @@
  * code evaluation, and reasoning tasks to OpenRouter's model fleet.
  */
 
-const { execSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 
 class OpenRouterClient {
   constructor(options = {}) {
@@ -23,15 +23,20 @@ class OpenRouterClient {
       return this.apiKey;
     }
     try {
-      const key = execSync('security find-generic-password -s openrouter-api-key -w 2>/dev/null', {
+      const key = execFileSync('security', ['find-generic-password', '-s', 'openrouter-api-key', '-w'], {
         encoding: 'utf8',
         timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore'],
       }).trim();
       if (key) {
         this.apiKey = key;
         return this.apiKey;
       }
-    } catch {}
+    } catch (err) {
+      if (process.env.DEBUG_MINIMAX_MCP) {
+        console.error('[OpenRouterClient] Keychain lookup failed:', err?.message || err);
+      }
+    }
     throw new Error('未检测到 OpenRouter API 密钥：请在系统 Keychain (openrouter-api-key) 或环境变量 OPENROUTER_API_KEY 中配置。');
   }
 

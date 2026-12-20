@@ -72,7 +72,11 @@ class MiniMaxCDPTransport {
               finish({ ok: true, port, list });
               return;
             }
-          } catch {}
+          } catch (err) {
+            if (process.env.DEBUG_MINIMAX_MCP) {
+              console.error(`[CDP] probePort(${port}) parse failed:`, err?.message || err);
+            }
+          }
           finish({ ok: false, port });
         });
         res.on('error', () => finish({ ok: false, port }));

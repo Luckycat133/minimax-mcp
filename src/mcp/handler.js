@@ -69,7 +69,11 @@ async function dispatch(name, args = {}, ctx = null) {
               stalledSessions: br.counts.stalled || 0,
               quotaErrorSessions: brQuotaErrors,
             };
-          } catch {}
+          } catch (err) {
+            if (process.env.DEBUG_MINIMAX_MCP) {
+              console.error('[handler] brief attention failed:', err?.message || err);
+            }
+          }
         }
 
         // A read is not authorization to install observers, resume work or schedule

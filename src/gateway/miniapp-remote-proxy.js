@@ -395,7 +395,7 @@ if (require.main === module) {
   const PORT = parseInt(process.env.PORT || '18888', 10);
   const HOST = process.env.MINIMAX_PROXY_HOST || '127.0.0.1';
   createProxyServer(PORT, HOST).then(() => {
-    console.log(`[MiniMax Bot Remote Proxy] Running on http://${HOST}:${PORT}`);
+    console.error(`[MiniMax Bot Remote Proxy] Running on http://${HOST}:${PORT}`);
   }).catch((err) => {
     console.error('[MiniMax Bot Remote Proxy] Failed to start:', err);
     process.exit(1);

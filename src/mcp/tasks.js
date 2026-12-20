@@ -66,7 +66,7 @@ function readOwnRecord(store, taskId) {
 
 function create(meta = {}) {
   const tasks = load();
-  const taskId = `task_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const taskId = `task_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
   const now = Date.now();
   tasks[taskId] = {
     taskId,
