@@ -19,6 +19,15 @@ let cachedPort = null;
 let cachedToken = null;
 let lastDiscoveryAt = 0;
 let discoveryPromise = null;
+let cacheGeneration = 0;
+
+function invalidateCache(gen, clearPort = false) {
+  if (gen !== undefined && gen !== cacheGeneration) return;
+  cacheGeneration += 1;
+  cachedToken = null;
+  lastDiscoveryAt = 0;
+  if (clearPort) cachedPort = null;
+}
 
 function isLoopbackHost(host) {
   if (!host || typeof host !== 'string') return false;
@@ -89,7 +98,7 @@ function sanitizeProxyHeaders(headers, authToken, authSource = null) {
   return next;
 }
 
-const HOP_BY_HOP_RESPONSE_HEADERS = new Set([
+const HOP_BY_HOP_BASE_HEADERS = new Set([
   'connection',
   'keep-alive',
   'proxy-authenticate',
@@ -100,12 +109,38 @@ const HOP_BY_HOP_RESPONSE_HEADERS = new Set([
   'upgrade',
 ]);
 
+const HOP_BY_HOP_RESPONSE_HEADERS = new Set(HOP_BY_HOP_BASE_HEADERS);
+const HOP_BY_HOP_UPGRADE_RESPONSE_HEADERS = new Set(
+  [...HOP_BY_HOP_BASE_HEADERS].filter((header) => header !== 'upgrade')
+);
+
+function collectHopByHopHeaders(headers, baseSet) {
+  const blocked = new Set(baseSet);
+  const rawConnection = headers?.connection;
+  const connectionValues = Array.isArray(rawConnection)
+    ? rawConnection
+    : rawConnection !== undefined && rawConnection !== null
+      ? [rawConnection]
+      : [];
+  for (const entry of connectionValues) {
+    const tokens = String(entry)
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    for (const token of tokens) {
+      blocked.add(token);
+    }
+  }
+  return blocked;
+}
+
 function sanitizeResponseHeaders(headers) {
   const out = {};
+  const blocked = collectHopByHopHeaders(headers, HOP_BY_HOP_RESPONSE_HEADERS);
   for (const [key, value] of Object.entries(headers || {})) {
     if (!key) continue;
     const lower = key.toLowerCase();
-    if (HOP_BY_HOP_RESPONSE_HEADERS.has(lower)) continue;
+    if (blocked.has(lower)) continue;
     if (/[\r\n]/.test(key)) continue;
     if (Array.isArray(value)) {
       out[key] = value.map((v) => String(v).replace(/[\r\n]/g, ''));
@@ -117,15 +152,7 @@ function sanitizeResponseHeaders(headers) {
 }
 
 function sanitizeUpgradeResponseHeaders(headers) {
-  const blocked = new Set([
-    'connection',
-    'keep-alive',
-    'proxy-authenticate',
-    'proxy-authorization',
-    'te',
-    'trailer',
-    'transfer-encoding',
-  ]);
+  const blocked = collectHopByHopHeaders(headers, HOP_BY_HOP_UPGRADE_RESPONSE_HEADERS);
   const lines = [];
   for (const [key, value] of Object.entries(headers || {})) {
     if (!key) continue;
@@ -164,7 +191,7 @@ function getCandidateCdpPorts(overridePort) {
 async function discoverTarget(forceRefresh = false, options = {}) {
   const now = Date.now();
   if (!forceRefresh && cachedPort && cachedToken && (now - lastDiscoveryAt < 60000)) {
-    return { port: cachedPort, token: cachedToken };
+    return { port: cachedPort, token: cachedToken, generation: cacheGeneration };
   }
 
   if (discoveryPromise) {
@@ -205,6 +232,19 @@ async function discoverTarget(forceRefresh = false, options = {}) {
       if (!wsUrl) throw new Error('No webSocketDebuggerUrl on bot target');
 
       const token = await new Promise((resolve, reject) => {
+        let settled = false;
+        const settleResolve = (val) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(val);
+        };
+        const settleReject = (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        };
         const ws = new WebSocket(wsUrl);
         const cleanup = () => {
           clearTimeout(timer);
@@ -212,11 +252,10 @@ async function discoverTarget(forceRefresh = false, options = {}) {
           ws.onmessage = null;
           ws.onerror = null;
           ws.onclose = null;
+          try { ws.close(); } catch {}
         };
         const timer = setTimeout(() => {
-          cleanup();
-          try { ws.close(); } catch {}
-          reject(new Error('Timeout capturing loopback token from CDP'));
+          settleReject(new Error('Timeout capturing loopback token from CDP'));
         }, 5000);
 
         ws.onopen = () => {
@@ -236,37 +275,31 @@ async function discoverTarget(forceRefresh = false, options = {}) {
             if (msg.method === 'Network.requestWillBeSentExtraInfo') {
               const headers = msg.params.headers || {};
               const captured = headers['x-mavis-miniapp-token'] || headers['X-Mavis-Miniapp-Token'];
-              cleanup();
-              try { ws.close(); } catch {}
               if (captured) {
-                resolve(captured);
+                settleResolve(captured);
               } else {
-                reject(new Error('x-mavis-miniapp-token header missing in request'));
+                settleReject(new Error('x-mavis-miniapp-token header missing in request'));
               }
             }
           } catch (e) {
-            cleanup();
-            try { ws.close(); } catch {}
-            reject(e);
+            settleReject(e);
           }
         };
 
         ws.onerror = (err) => {
-          cleanup();
-          try { ws.close(); } catch {}
-          reject(err);
+          settleReject(err);
         };
 
         ws.onclose = () => {
-          cleanup();
-          reject(new Error('CDP WebSocket closed before capturing token'));
+          settleReject(new Error('CDP WebSocket closed before capturing token'));
         };
       });
 
+      const genAtStart = cacheGeneration;
       cachedPort = port;
       cachedToken = token;
       lastDiscoveryAt = Date.now();
-      return { port, token };
+      return { port, token, generation: genAtStart };
     } finally {
       discoveryPromise = null;
     }
@@ -317,7 +350,7 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
       return;
     }
 
-    const { port, token } = targetInfo;
+    const { port, token, generation } = targetInfo;
 
     const proxyHeaders = {
       ...sanitizeProxyHeaders(req.headers, authToken, auth.source),
@@ -339,7 +372,7 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
     const proxyReq = http.request(reqOptions, (proxyRes) => {
       // If unauthorized, token might have refreshed
       if (proxyRes.statusCode === 401) {
-        cachedToken = null;
+        invalidateCache(generation, false);
       }
 
       // Handle SSE and stream responses
@@ -361,8 +394,7 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
 
     proxyReq.on('error', (err) => {
       console.error('[MiniMax Bot Remote Proxy] Upstream error:', err?.message || err);
-      cachedPort = null;
-      cachedToken = null;
+      invalidateCache(generation, true);
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'bad_gateway', message: 'Bad gateway' }));
@@ -377,14 +409,17 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
     let activeProxyReq = null;
     let activeProxySocket = null;
 
-    const handleSocketError = () => {
+    const cleanupSockets = () => {
       if (activeProxyReq) activeProxyReq.destroy();
       if (activeProxySocket) activeProxySocket.destroy();
+      if (!socket.destroyed) socket.destroy();
     };
 
-    socket.on('error', handleSocketError);
+    socket.on('error', cleanupSockets);
     socket.on('close', () => {
       clientClosed = true;
+      if (activeProxyReq) activeProxyReq.destroy();
+      if (activeProxySocket) activeProxySocket.destroy();
     });
 
     const auth = isAuthorized(req);
@@ -394,8 +429,10 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
       return;
     }
 
+    let upgradeGeneration;
     try {
-      const { port, token } = await discover();
+      const { port, token, generation } = await discover();
+      upgradeGeneration = generation;
       if (clientClosed || socket.destroyed) return;
 
       const proxyReq = http.request({
@@ -417,7 +454,7 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
 
       proxyReq.on('response', (proxyRes) => {
         proxyRes.resume();
-        if (proxyRes.statusCode === 401) cachedToken = null;
+        if (proxyRes.statusCode === 401) invalidateCache(upgradeGeneration, false);
         if (!socket.destroyed) {
           socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
           socket.destroy();
@@ -426,12 +463,15 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
 
       proxyReq.on('upgrade', (proxyRes, proxySocket, proxyHead) => {
         activeProxySocket = proxySocket;
-        proxySocket.on('error', () => socket.destroy());
+        proxySocket.on('error', cleanupSockets);
+        proxySocket.on('close', cleanupSockets);
 
         const extraHeaders = sanitizeUpgradeResponseHeaders(proxyRes.headers);
+        const hasUpgradeHeader = extraHeaders.some((line) => /^upgrade:/i.test(line));
+        const upgradeLine = hasUpgradeHeader ? '' : 'Upgrade: websocket\r\n';
         const headerBlock = extraHeaders.length
-          ? `HTTP/1.1 101 Switching Protocols\r\n${extraHeaders.join('\r\n')}\r\n\r\n`
-          : 'HTTP/1.1 101 Switching Protocols\r\n\r\n';
+          ? `HTTP/1.1 101 Switching Protocols\r\n${upgradeLine}${extraHeaders.join('\r\n')}\r\n\r\n`
+          : `HTTP/1.1 101 Switching Protocols\r\n${upgradeLine}\r\n`;
         socket.write(headerBlock);
 
         if (head && head.length) proxySocket.write(head);
@@ -442,12 +482,13 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
       });
 
       proxyReq.on('error', () => {
-        socket.destroy();
+        invalidateCache(upgradeGeneration, true);
+        cleanupSockets();
       });
 
       proxyReq.end();
     } catch {
-      socket.destroy();
+      cleanupSockets();
     }
   });
 

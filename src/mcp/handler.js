@@ -4,6 +4,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const db = require('../gateway/db');
 const gui = require('../gateway/gui');
 const agent = require('../gateway/agent');
@@ -265,13 +266,19 @@ async function dispatch(name, args = {}, ctx = null) {
 
           if (await cdp.isAvailable() && args.mode !== 'region') {
             try {
-              const outDir = path.join(__dirname, '..', '..', 'scripts', 'screenshots');
+              const outDir = process.env.MINIMAX_MCP_HOME
+                ? path.join(process.env.MINIMAX_MCP_HOME, 'screenshots')
+                : path.join(os.tmpdir(), 'minimax-mcp', 'screenshots');
               fs.mkdirSync(outDir, { recursive: true });
               const safe = gui.safeShotName(args.name, 'minimax');
               const targetPath = path.join(outDir, `${safe}_${Date.now()}.png`);
               const res = await cdp.captureScreenshot(targetPath);
               if (res?.path) return ok({ path: res.path, bytes: res.bytes, via: 'cdp' });
-            } catch {}
+            } catch (err) {
+              if (process.env.DEBUG_MINIMAX_MCP) {
+                console.error('[handler] cdp screenshot fallback:', err?.message || err);
+              }
+            }
           }
           return ok(gui.screenshot(args.name || 'minimax', args.mode || 'screen', region));
         }

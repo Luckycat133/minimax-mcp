@@ -20,18 +20,26 @@ function sh(cmd, args, cwd) {
 // The npm packlist defines the installed runtime. Copy via shell cp because
 // some hosts block Node's fs.copyFileSync for the Python helper.
 function copyServerFiles(serverDir) {
-  const [pack] = JSON.parse(sh('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], ROOT));
+  const rawPack = JSON.parse(sh('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], ROOT));
+  const pack = Array.isArray(rawPack) ? rawPack[0] : rawPack;
+  if (!pack || !Array.isArray(pack.files)) {
+    throw new TypeError(`Unexpected npm pack --json output: ${JSON.stringify(rawPack).slice(0, 200)}`);
+  }
   const groups = new Map();
   const optionalMetadata = ['AGENTS.md', 'glama.json'].filter((rel) => fs.existsSync(path.join(ROOT, rel)));
   const files = new Set([...pack.files.map((file) => file.path), ...optionalMetadata]);
   for (const file of files) {
     const dest = path.join(serverDir, path.dirname(file));
-    if (!groups.has(dest)) groups.set(dest, []);
-    groups.get(dest).push(path.join(ROOT, file));
+    if (!groups.has(dest)) groups.set(dest, new Set());
+    groups.get(dest).add(path.join(ROOT, file));
   }
-  for (const [dest, sources] of groups) {
+  const CHUNK_SIZE = 128;
+  for (const [dest, sourcesSet] of groups) {
     fs.mkdirSync(dest, { recursive: true });
-    sh('cp', [...sources, dest]);
+    const sources = [...sourcesSet];
+    for (let i = 0; i < sources.length; i += CHUNK_SIZE) {
+      sh('cp', [...sources.slice(i, i + CHUNK_SIZE), dest]);
+    }
   }
 }
 
