@@ -118,6 +118,7 @@ function sanitizeResponseHeaders(headers) {
 
 function sanitizeUpgradeResponseHeaders(headers) {
   const blocked = new Set([
+    'connection',
     'keep-alive',
     'proxy-authenticate',
     'proxy-authorization',

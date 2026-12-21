@@ -218,11 +218,19 @@ function ensureFront(tries = 4) {
 }
 
 function sleep(ms) {
+  const delayMs = Number(ms);
+  if (!Number.isFinite(delayMs) || delayMs <= 0) return;
+  const clampedMs = Math.min(delayMs, 60000);
   try {
-    execFileSync('sleep', [String(ms / 1000)], { stdio: 'ignore' });
+    execFileSync('sleep', [String(clampedMs / 1000)], {
+      stdio: 'ignore',
+      timeout: Math.ceil(clampedMs) + 1000,
+    });
   } catch {
-    const end = Date.now() + ms;
-    while (Date.now() < end) { /* 同步退化 */ }
+    // Avoid busy-spinning the event loop if sleep binary is unavailable.
+    const sab = new SharedArrayBuffer(4);
+    const view = new Int32Array(sab);
+    Atomics.wait(view, 0, 0, Math.min(clampedMs, 2000));
   }
 }
 
@@ -270,8 +278,11 @@ function screenshot(name = 'shot', mode = 'screen', region = null) {
 /** 输入框坐标：chat 布局在窗口底部居中；newtask 布局在窗口中上部。 */
 function inputCoords(win, at = null, layout = 'chat') {
   if (at) {
-    const [x, y] = String(at).split(',').map(Number);
-    return { x, y, source: 'explicit' };
+    const parts = String(at).split(',').map((v) => Number(v.trim()));
+    if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+      throw new Error(`Invalid coordinates: ${at}`);
+    }
+    return { x: Math.round(parts[0]), y: Math.round(parts[1]), source: 'explicit' };
   }
   if (!win) return null;
   if (layout === 'newtask') {

@@ -23,6 +23,14 @@ class MiniMaxCDPTransport {
     this._targetInfo = null;
     this._idleTimer = null;
     this._pendingRequests = 0;
+    this._inflightCleanup = new Set();
+  }
+
+  _clearInflightRequests() {
+    for (const cleanup of [...this._inflightCleanup]) {
+      cleanup();
+    }
+    this._inflightCleanup.clear();
   }
 
   _clearIdleTimer() {
@@ -164,6 +172,11 @@ class MiniMaxCDPTransport {
           clearTimeout(timer);
           ws.removeEventListener('message', onMessage);
           ws.removeEventListener('close', onClose);
+          this._inflightCleanup.delete(cleanup);
+        };
+        const cleanup = () => {
+          finish();
+          reject(new Error(`CDP request cancelled during ${method} (id=${id})`));
         };
         const onClose = () => {
           finish();
@@ -186,6 +199,7 @@ class MiniMaxCDPTransport {
           reject(new Error(`CDP request timeout for ${method} (id=${id})`));
         }, DEFAULT_TIMEOUT_MS);
 
+        this._inflightCleanup.add(cleanup);
         ws.addEventListener('message', onMessage);
         ws.addEventListener('close', onClose);
         try {
@@ -216,6 +230,7 @@ class MiniMaxCDPTransport {
 
   close() {
     this._clearIdleTimer();
+    this._clearInflightRequests();
     if (this._ws) {
       try { this._ws.close(); } catch {}
       this._ws = null;

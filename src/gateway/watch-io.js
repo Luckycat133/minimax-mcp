@@ -118,7 +118,7 @@ function savePolicy(patch = {}) {
     merged.autoResume = { ...stripNullish(current.autoResume), ...stripNullish(patch.autoResume) };
   }
   ensureDir();
-  fs.writeFileSync(POLICY_FILE, `${JSON.stringify(merged, null, 2)}\n`);
+  writeFileAtomic(POLICY_FILE, `${JSON.stringify(merged, null, 2)}\n`);
   return merged;
 }
 
@@ -157,7 +157,7 @@ function loadState() {
 function saveState(state) {
   try {
     ensureDir();
-    fs.writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 1)}\n`);
+    writeFileAtomic(STATE_FILE, `${JSON.stringify(state, null, 1)}\n`);
   } catch {
     /* 状态写不进去不该让巡检失败 */
   }
@@ -221,7 +221,7 @@ function writeReport(result, briefData) {
       }
       lines.push('');
     }
-    fs.writeFileSync(REPORT_FILE, `${lines.join('\n')}\n`);
+    writeFileAtomic(REPORT_FILE, `${lines.join('\n')}\n`);
   } catch {
     /* 报告写不进去不影响巡检 */
   }
