@@ -92,3 +92,51 @@ test('stdio server rejects oversized JSON-RPC batch (> MAX_BATCH_SIZE) with -326
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('stdio server supports tasks/* methods when experimental tasks capability is negotiated', async () => {
+  const repoRoot = path.resolve(__dirname, '..');
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'minimax-tasks-rpc-'));
+  try {
+    const child = spawn(process.execPath, [path.join(repoRoot, 'mcp-server.js')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, MINIMAX_MCP_HOME: tmpHome, MINIMAX_DB_PATH: path.join(tmpHome, 'unused.sqlite') },
+    });
+
+    const lines = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const parts = buf.split('\n');
+      buf = parts.pop();
+      for (const p of parts) {
+        if (p.trim()) lines.push(JSON.parse(p));
+      }
+    });
+
+    const send = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
+    send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2024-11-05',
+        capabilities: { experimental: { 'io.modelcontextprotocol/tasks': {} } },
+      },
+    });
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    send({ jsonrpc: '2.0', id: 2, method: 'tasks/list' });
+    send({ jsonrpc: '2.0', id: 3, method: 'tasks/get', params: { taskId: 'missing-id' } });
+    send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 999 } });
+    child.stdin.end();
+
+    const exitCode = await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(exitCode, 0);
+
+    const byId = new Map(lines.filter((m) => m.id !== undefined).map((m) => [m.id, m]));
+    assert.ok(byId.get(1)?.result?.capabilities?.experimental?.['io.modelcontextprotocol/tasks']);
+    assert.deepEqual(byId.get(2)?.result, { tasks: [] });
+    assert.equal(byId.get(3)?.error?.code, -32001);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

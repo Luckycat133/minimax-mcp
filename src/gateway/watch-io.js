@@ -63,7 +63,10 @@ function readJsonObject(filePath) {
 
 function defaultParsePayload(result) {
   try {
-    return JSON.parse(result.content[0].text);
+    const content = result && Array.isArray(result.content) ? result.content : null;
+    const text = content && content[0] && typeof content[0].text === 'string' ? content[0].text : null;
+    if (!text) return null;
+    return JSON.parse(text);
   } catch {
     return null;
   }
@@ -158,8 +161,12 @@ function saveState(state) {
   try {
     ensureDir();
     writeFileAtomic(STATE_FILE, `${JSON.stringify(state, null, 1)}\n`);
-  } catch {
-    /* 状态写不进去不该让巡检失败 */
+    return true;
+  } catch (err) {
+    if (process.env.DEBUG_MINIMAX_MCP) {
+      console.error('[watch-io] failed to save state:', err?.message || err);
+    }
+    return false;
   }
 }
 

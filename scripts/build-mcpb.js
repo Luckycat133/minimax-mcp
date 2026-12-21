@@ -17,11 +17,26 @@ function sh(cmd, args, cwd) {
   return execFileSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 }
 
+function normalizePackResult(rawPack) {
+  if (Array.isArray(rawPack)) return rawPack[0] || null;
+  if (rawPack && typeof rawPack === 'object') {
+    if (Array.isArray(rawPack.files)) return rawPack;
+    const entries = Object.values(rawPack).filter((v) => v && typeof v === 'object');
+    if (entries.length === 1 && Array.isArray(entries[0].files)) {
+      return entries[0];
+    }
+    if (entries.length === 1) {
+      return entries[0];
+    }
+  }
+  return null;
+}
+
 // The npm packlist defines the installed runtime. Copy via shell cp because
 // some hosts block Node's fs.copyFileSync for the Python helper.
 function copyServerFiles(serverDir) {
   const rawPack = JSON.parse(sh('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], ROOT));
-  const pack = Array.isArray(rawPack) ? rawPack[0] : rawPack;
+  const pack = normalizePackResult(rawPack);
   if (!pack || !Array.isArray(pack.files)) {
     throw new TypeError(`Unexpected npm pack --json output: ${JSON.stringify(rawPack).slice(0, 200)}`);
   }

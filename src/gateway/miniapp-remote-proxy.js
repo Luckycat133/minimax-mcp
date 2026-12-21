@@ -481,13 +481,25 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
         socket.pipe(proxySocket);
       });
 
-      proxyReq.on('error', () => {
+      proxyReq.on('error', (err) => {
+        console.error('[MiniMax Bot Remote Proxy] Upstream WS upgrade error:', err?.message || err);
         invalidateCache(upgradeGeneration, true);
+        if (!clientClosed && !socket.destroyed) {
+          try {
+            socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+          } catch {}
+        }
         cleanupSockets();
       });
 
       proxyReq.end();
-    } catch {
+    } catch (err) {
+      console.error('[MiniMax Bot Remote Proxy] WS upgrade discovery/setup failed:', err?.message || err);
+      if (!clientClosed && !socket.destroyed) {
+        try {
+          socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+        } catch {}
+      }
       cleanupSockets();
     }
   });

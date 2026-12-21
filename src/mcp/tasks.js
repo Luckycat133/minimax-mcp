@@ -70,13 +70,22 @@ function save(tasks) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const nonce = crypto.randomBytes(6).toString('hex');
   const tmp = `${STORE_PATH}.${process.pid}.${nonce}.tmp`;
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+  const payload = `${JSON.stringify(tasks, null, 2)}\n`;
+  let fd;
   try {
-    fs.writeFileSync(fd, `${JSON.stringify(tasks, null, 2)}\n`, 'utf8');
-  } finally {
+    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    fs.writeFileSync(fd, payload, 'utf8');
+    try { fs.fsyncSync(fd); } catch {}
     fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmp, STORE_PATH);
+  } catch (err) {
+    if (fd !== null && fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
   }
-  fs.renameSync(tmp, STORE_PATH);
 }
 
 function readOwnRecord(store, taskId) {
