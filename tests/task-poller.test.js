@@ -10,6 +10,8 @@ const { DatabaseSync } = require('node:sqlite');
 const { createRuntimeFixture } = require('./helpers/runtime-db');
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'minimax-task-poller-'));
+const prevHome = process.env.MINIMAX_MCP_HOME;
+const prevDbPath = process.env.MINIMAX_DB_PATH;
 process.env.MINIMAX_MCP_HOME = folder;
 process.env.MINIMAX_DB_PATH = createRuntimeFixture(folder).dbPath;
 const tasks = require('../src/mcp/tasks');
@@ -35,7 +37,13 @@ before(async () => {
 });
 
 beforeEach(() => fs.writeFileSync(tasks.STORE_PATH, '{}'));
-after(() => fs.rmSync(folder, { recursive: true, force: true }));
+after(() => {
+  if (prevHome === undefined) delete process.env.MINIMAX_MCP_HOME;
+  else process.env.MINIMAX_MCP_HOME = prevHome;
+  if (prevDbPath === undefined) delete process.env.MINIMAX_DB_PATH;
+  else process.env.MINIMAX_DB_PATH = prevDbPath;
+  fs.rmSync(folder, { recursive: true, force: true });
+});
 
 function seed(rows) {
   const now = Date.now();

@@ -22,9 +22,8 @@ function normalizePackResult(rawPack) {
   if (rawPack && typeof rawPack === 'object') {
     if (Array.isArray(rawPack.files)) return rawPack;
     const entries = Object.values(rawPack).filter((v) => v && typeof v === 'object');
-    if (entries.length === 1 && Array.isArray(entries[0].files)) {
-      return entries[0];
-    }
+    const withFiles = entries.find((v) => Array.isArray(v.files));
+    if (withFiles) return withFiles;
     if (entries.length === 1) {
       return entries[0];
     }

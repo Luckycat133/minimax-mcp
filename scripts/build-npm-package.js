@@ -50,6 +50,10 @@ function sh(cmd, args, cwd) {
 function buildTarball(workDir) {
   const packOut = sh('npm', ['pack', '--pack-destination', workDir, '--silent'], ROOT);
   const tarball = packOut.trim().split('\n').pop().trim();
+  if (!tarball || !tarball.endsWith('.tgz')) {
+    console.error(`npm pack 产出异常文件名：${tarball}`);
+    throw new Error('npm package verification failed');
+  }
   const tarballPath = path.join(workDir, tarball);
   if (!fs.existsSync(tarballPath)) {
     console.error(`npm pack 没产出 tarball：${tarball}`);

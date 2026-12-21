@@ -168,11 +168,18 @@ function sanitizeUpgradeResponseHeaders(headers) {
   return lines;
 }
 
+function isValidCdpPort(val) {
+  const n = Number(val);
+  return Number.isInteger(n) && n >= 1 && n <= 65535;
+}
+
 function getCandidateCdpPorts(overridePort) {
   const ports = [];
   const pushPort = (val) => {
+    if (val === undefined || val === null || val === '') return;
+    if (typeof val === 'string' && !/^\d+$/.test(val.trim())) return;
     const n = Number(val);
-    if (Number.isInteger(n) && n > 0 && n <= 65535 && !ports.includes(n)) {
+    if (isValidCdpPort(n) && !ports.includes(n)) {
       ports.push(n);
     }
   };

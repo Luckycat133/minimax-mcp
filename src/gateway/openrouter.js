@@ -34,7 +34,8 @@ class OpenRouterClient {
       }
     } catch (err) {
       if (process.env.DEBUG_MINIMAX_MCP) {
-        console.error('[OpenRouterClient] Keychain lookup failed:', err?.message || err);
+        const msg = String(err?.message || err || '').replace(/[\r\n]+/g, ' ');
+        console.error('[OpenRouterClient] Keychain lookup failed:', msg.slice(0, 200));
       }
     }
     throw new Error('未检测到 OpenRouter API 密钥：请在系统 Keychain (openrouter-api-key) 或环境变量 OPENROUTER_API_KEY 中配置。');

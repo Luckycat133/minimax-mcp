@@ -44,7 +44,9 @@ npm run doctor
       "args": ["/path/to/minimax-mcp/mcp-server.js"],
       "env": {
         "MINIMAX_PYTHON": "python3",
-        "MINIMAX_SQLITE_BIN": "sqlite3"
+        "MINIMAX_SQLITE_BIN": "sqlite3",
+        "MINIMAX_MCP_HOME": "/path/to/isolated-home",
+        "MINIMAX_DB_PATH": "/path/to/isolated-home/mm.db"
       }
     }
   }

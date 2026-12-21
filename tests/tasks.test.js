@@ -17,10 +17,14 @@ function loadTasksInIsolatedHome() {
   fs.mkdirSync(home, { recursive: true });
   const prevHome = process.env.MINIMAX_MCP_HOME;
   process.env.MINIMAX_MCP_HOME = home;
-  delete require.cache[TASKS_MODULE_PATH];
-  const tasks = require(TASKS_MODULE_PATH);
-  if (prevHome === undefined) delete process.env.MINIMAX_MCP_HOME;
-  else process.env.MINIMAX_MCP_HOME = prevHome;
+  let tasks;
+  try {
+    delete require.cache[TASKS_MODULE_PATH];
+    tasks = require(TASKS_MODULE_PATH);
+  } finally {
+    if (prevHome === undefined) delete process.env.MINIMAX_MCP_HOME;
+    else process.env.MINIMAX_MCP_HOME = prevHome;
+  }
   return { tasks, home };
 }
 

@@ -40,7 +40,8 @@ function literal(value) {
     return String(value);
   }
   if (typeof value === 'boolean') return value ? '1' : '0';
-  return `'${String(value).replace(/'/g, "''")}'`;
+  const clean = String(value).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+  return `'${clean.replace(/'/g, "''")}'`;
 }
 
 /**

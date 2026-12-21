@@ -55,6 +55,7 @@ function normalizeSelections(detail, raw) {
     }
     if (selectedOther && step.selectionMode === 'single' && ids.length) {
       errors.push(`步骤 ${stepId} 是单选，其他选项不能与普通选项一起选`);
+      ids = [];
     }
     if (!ids.length && !selectedOther) {
       errors.push(`步骤 ${stepId} 没有选中任何选项`);

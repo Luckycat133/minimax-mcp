@@ -136,15 +136,27 @@ function listWorking() {
   );
 }
 
+const ALLOWED_STATUS_TRANSITIONS = {
+  working: new Set(['working', 'completed', 'failed', 'canceled']),
+  completed: new Set(['completed']),
+  failed: new Set(['failed']),
+  canceled: new Set(['canceled']),
+};
+
 function update(taskId, patch) {
   if (typeof taskId !== 'string' || !taskId || DANGEROUS_KEYS.has(taskId)) return null;
   const tasks = load();
   const t = readOwnRecord(tasks, taskId);
   if (!t) return null;
+  if (TERMINAL_STATUSES.has(t.status)) return t;
   const safePatch = {};
   if (isPlainObject(patch)) {
     for (const [k, v] of Object.entries(patch)) {
       if (DANGEROUS_KEYS.has(k)) continue;
+      if (k === 'status') {
+        const allowed = ALLOWED_STATUS_TRANSITIONS[t.status] || new Set();
+        if (!allowed.has(v)) continue;
+      }
       safePatch[k] = v;
     }
   }
