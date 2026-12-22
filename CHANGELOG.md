@@ -47,7 +47,7 @@
 - 新增签到运行目录准备/安装脚本：独立最小 CommonJS 运行包、来源 hash 与指向非 Documents 目录的 plist；默认只准备，显式加载也不停止已加载任务，失败保留旧定义。npm/MCPB 分发包含签到脚本与安装入口。
 - 恢复只读 SQLite 的全自动断点续传引擎（`src/gateway/resume.js`、`policy.decideResume`）并重新接入 `watch.tick` 后台守护：严格过滤子代理与超龄历史会话，优先尊重客户端原生 `local_runtime_v2_session_auto_resume`（默认等待重置后 `45s` 缓冲），仅在原生未拉起时经由真实 `minimax_agent` / `minimax_bot` 与审计链路自动续传。
 - 升级 `scripts/async-watcher.js` 为可选完成监听器：遇到 `2056` / Token Plan 限流时可静默等待原生恢复，默认只观察，显式启用后才根据会话适用额度触发兜底，直至完成、问卷或非限流错误返回回调。
-- 写操作前增加同步脱敏审计准入机制：本地审计目录不可用时阻断执行并返回 `AUDIT_UNAVAILABLE` 与 `executed:false`；新增 `npm run test:audit` 与 `npm run test:mcp` 隔离回归测试及 R6 验收记录（[docs/audit-r6-acceptance-2026-11-15.md](docs/audit-r6-acceptance-2026-11-15.md)）。
+- 写操作前增加同步脱敏审计准入机制：本地审计目录不可用时阻断执行并返回 `AUDIT_UNAVAILABLE` 与 `executed:false`；新增 `npm run test:audit` 与 `npm run test:mcp` 隔离回归测试及 R6 验收记录（[docs/archive/audit-r6-acceptance-2026-11-15.md](docs/archive/audit-r6-acceptance-2026-11-15.md)）。
 - 拆分 `src/gateway/agent.js`、`src/gateway/desktop.js`、`src/gateway/questions.js` 模块并移除遗留的 `cua.js`。
 
 ### Changed

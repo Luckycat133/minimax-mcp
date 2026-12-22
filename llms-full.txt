@@ -41,7 +41,7 @@ CDP status and any known quota reset time are reported by `minimax_status`. Afte
 
 ## Verification and references
 
-Run `node tests/smoke.test.js` from the checkout to exercise the stdio server on a Mac with MiniMax Code. Run `node scripts/test-all-tools-benchmark.js` for read-only MCP call timing.
+Run `node tests/smoke.test.js` from the checkout to exercise the stdio server on a Mac with MiniMax Code. Run `node tests/benchmarks/all-tools-benchmark.js` for read-only MCP call timing.
 
 - [README and setup](https://raw.githubusercontent.com/Luckycat133/minimax-mcp/main/README.md)
 - [Agent Skill](https://raw.githubusercontent.com/Luckycat133/minimax-mcp/main/skills/minimax-mcp/SKILL.md)

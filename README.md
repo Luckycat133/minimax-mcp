@@ -85,7 +85,7 @@ node scripts/launch-with-debug.js
 
 ```sh
 npm run test:mcp
-node scripts/test-all-tools-benchmark.js
+node tests/benchmarks/all-tools-benchmark.js
 ```
 
 用 `npm run test:audit` 在临时目录运行审计准入与脱敏回归。测试使用隔离的 stdio 服务和 loopback Bot 替身。
