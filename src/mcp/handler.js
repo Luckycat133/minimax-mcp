@@ -341,14 +341,11 @@ async function callTool(name, args = {}, ctx = null) {
   const result = await dispatch(name, args, ctx);
   if (level !== 'read') {
     const payload = parsePayload(result);
-    const recorded = audit.record({
-      tool: callerName, level, args, ms: Date.now() - started,
-      ...(operationId ? { phase: 'outcome', operationId } : {}),
     const okFlag = result.isError === true
       ? false
       : payload?.verified === false
         ? false
-        : payload?.verified === true
+        : payload?.verified === true || payload?.saved === true
           ? true
           : null;
     const recorded = audit.record({
