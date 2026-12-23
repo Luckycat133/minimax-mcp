@@ -29,6 +29,10 @@ function invalidateCache(gen, clearPort = false) {
   if (clearPort) cachedPort = null;
 }
 
+function isCacheFresh(now = Date.now()) {
+  return Boolean(cachedPort && cachedToken && (now - lastDiscoveryAt < 60000));
+}
+
 function isLoopbackHost(host) {
   if (!host || typeof host !== 'string') return false;
   let normalized = host.trim().toLowerCase();
@@ -325,8 +329,9 @@ async function createProxyServer(listenPort = 18888, listenHost = '127.0.0.1', o
 
   const isAuthorized = (req) => {
     if (!authToken) return { ok: true, source: null };
-    const { token, source } = extractAuthToken(req);
-    return { ok: timingSafeTokenEqual(token, authToken), source };
+    const { token, source, malformed } = extractAuthToken(req);
+    if (malformed) return { ok: false, source, malformed: true };
+    return { ok: timingSafeTokenEqual(token, authToken), source, malformed: false };
   };
 
   const server = http.createServer(async (req, res) => {

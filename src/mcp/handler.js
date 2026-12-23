@@ -286,10 +286,10 @@ async function dispatch(name, args = {}, ctx = null) {
         if (action === 'activate') {
           let debug;
           if (args.relaunchWithDebug) {
-            const relaunch = typeof agent.relaunchWithDebug === 'function'
-              ? agent.relaunchWithDebug
-              : () => require(path.join(__dirname, '..', '..', 'scripts', 'launch-with-debug')).launchWithDebug();
-            debug = await relaunch();
+            if (typeof agent.relaunchWithDebug !== 'function') {
+              return fail('当前网关不支持 relaunchWithDebug');
+            }
+            debug = await agent.relaunchWithDebug();
             if (!debug.ok) return fail(`挂载调试端口重启失败: ${debug.error}`);
           }
           const activated = await agent.activate(ctx);

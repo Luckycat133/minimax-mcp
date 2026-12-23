@@ -241,6 +241,16 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
 function withEventLock(fn) {
   const lockPath = `${EVENT_FILE}.lock`;
   const deadline = Date.now() + 5000;
@@ -255,7 +265,12 @@ function withEventLock(fn) {
       if (err?.code !== 'EEXIST') throw err;
       try {
         const st = fs.statSync(lockPath);
-        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+        let ownerDead = false;
+        try {
+          const rawPid = Number.parseInt(fs.readFileSync(lockPath, 'utf8').trim(), 10);
+          ownerDead = !isPidAlive(rawPid);
+        } catch { /* unreadable or missing pid */ }
+        if (ownerDead || Date.now() - st.mtimeMs > LOCK_STALE_MS) {
           fs.unlinkSync(lockPath);
           continue;
         }
