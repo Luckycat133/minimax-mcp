@@ -43,6 +43,8 @@ const MUST_NOT_CONTAIN = [
   'package/dist',
 ];
 
+const OPTIONAL_MCPB_METADATA = ['AGENTS.md', 'glama.json'];
+
 function sh(cmd, args, cwd) {
   return execFileSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 }
@@ -95,10 +97,14 @@ function buildTarball(workDir) {
   console.log('\nnpm 包校验通过');
 }
 
-fs.mkdirSync(DIST, { recursive: true });
-const workDir = fs.mkdtempSync(path.join(DIST, '.npm-pack-'));
-try {
-  buildTarball(workDir);
-} finally {
-  fs.rmSync(workDir, { recursive: true, force: true });
+if (require.main === module) {
+  fs.mkdirSync(DIST, { recursive: true });
+  const workDir = fs.mkdtempSync(path.join(DIST, '.npm-pack-'));
+  try {
+    buildTarball(workDir);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
 }
+
+module.exports = { OPTIONAL_MCPB_METADATA, buildTarball };

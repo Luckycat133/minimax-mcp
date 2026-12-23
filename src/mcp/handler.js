@@ -344,7 +344,17 @@ async function callTool(name, args = {}, ctx = null) {
     const recorded = audit.record({
       tool: callerName, level, args, ms: Date.now() - started,
       ...(operationId ? { phase: 'outcome', operationId } : {}),
-      ok: result.isError !== true && payload?.verified !== false,
+    const okFlag = result.isError === true
+      ? false
+      : payload?.verified === false
+        ? false
+        : payload?.verified === true
+          ? true
+          : null;
+    const recorded = audit.record({
+      tool: callerName, level, args, ms: Date.now() - started,
+      ...(operationId ? { phase: 'outcome', operationId } : {}),
+      ok: okFlag,
       target: payload && (payload.inputAt || payload.clicked || payload.sessionId)
         ? { at: payload.inputAt, clicked: payload.clicked, sessionId: payload.sessionId }
         : undefined,

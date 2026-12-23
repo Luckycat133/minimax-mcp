@@ -10,6 +10,8 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { OPTIONAL_MCPB_METADATA } = require('./build-npm-package');
+
 const ROOT = path.join(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
@@ -40,7 +42,7 @@ function copyServerFiles(serverDir) {
     throw new TypeError(`Unexpected npm pack --json output: ${JSON.stringify(rawPack).slice(0, 200)}`);
   }
   const groups = new Map();
-  const optionalMetadata = ['AGENTS.md', 'glama.json'].filter((rel) => fs.existsSync(path.join(ROOT, rel)));
+  const optionalMetadata = OPTIONAL_MCPB_METADATA.filter((rel) => fs.existsSync(path.join(ROOT, rel)));
   const files = new Set([...pack.files.map((file) => file.path), ...optionalMetadata]);
   for (const file of files) {
     const dest = path.join(serverDir, path.dirname(file));

@@ -12,6 +12,21 @@
  * 不追求完整规范，追求"把明显错的参数挡在门外"。
  */
 
+const REGEX_CACHE = new Map();
+const MAX_REGEX_CACHE = 256;
+
+function compilePattern(pattern) {
+  const cached = REGEX_CACHE.get(pattern);
+  if (cached) return cached;
+  const compiled = new RegExp(pattern);
+  if (REGEX_CACHE.size >= MAX_REGEX_CACHE) {
+    const oldest = REGEX_CACHE.keys().next().value;
+    REGEX_CACHE.delete(oldest);
+  }
+  REGEX_CACHE.set(pattern, compiled);
+  return compiled;
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -74,8 +89,14 @@ function checkValue(schema, value, path, errors) {
         errors.push(`${path} 长度不能大于 ${schema.maxLength}（当前 ${length}）`);
       }
     }
-    if (schema.pattern && !new RegExp(schema.pattern).test(value)) {
-      errors.push(`${path} 不符合格式 ${schema.pattern}`);
+    if (schema.pattern) {
+      try {
+        if (!compilePattern(schema.pattern).test(value)) {
+          errors.push(`${path} 不符合格式 ${schema.pattern}`);
+        }
+      } catch {
+        errors.push(`${path} schema pattern 无效`);
+      }
     }
   }
 

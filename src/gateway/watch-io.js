@@ -234,24 +234,63 @@ function writeReport(result, briefData) {
   }
 }
 
+const LOCK_RETRY_MS = 10;
+const LOCK_STALE_MS = 30000;
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function withEventLock(fn) {
+  const lockPath = `${EVENT_FILE}.lock`;
+  const deadline = Date.now() + 5000;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+      fs.writeFileSync(fd, `${process.pid}\n`);
+      fs.closeSync(fd);
+      acquired = true;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch { /* lock removed between stat and unlink */ }
+      if (Date.now() >= deadline) throw new Error('Timed out acquiring events lock');
+      sleepSync(LOCK_RETRY_MS);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.unlinkSync(lockPath); } catch {}
+  }
+}
+
 function appendEvents(list) {
   if (!list.length) return;
   try {
     ensureDir();
-    try {
-      if (fs.statSync(EVENT_FILE).size > MAX_EVENT_BYTES) fs.renameSync(EVENT_FILE, PREVIOUS_EVENT_FILE);
-    } catch { /* 首次写 */ }
-    const records = `${list.map((e) => JSON.stringify(e)).join('\n')}\n`;
-    const fd = fs.openSync(EVENT_FILE, 'a+');
-    try {
-      const size = fs.fstatSync(fd).size;
-      const tail = Buffer.alloc(1);
-      // An interrupted write can leave an incomplete or unterminated line.
-      const needsLF = size > 0 && fs.readSync(fd, tail, 0, 1, size - 1) === 1 && tail[0] !== 0x0a;
-      fs.appendFileSync(fd, needsLF ? `\n${records}` : records);
-    } finally {
-      fs.closeSync(fd);
-    }
+    withEventLock(() => {
+      try {
+        if (fs.statSync(EVENT_FILE).size > MAX_EVENT_BYTES) fs.renameSync(EVENT_FILE, PREVIOUS_EVENT_FILE);
+      } catch { /* 首次写 */ }
+      const records = `${list.map((e) => JSON.stringify(e)).join('\n')}\n`;
+      const fd = fs.openSync(EVENT_FILE, 'a+');
+      try {
+        const size = fs.fstatSync(fd).size;
+        const tail = Buffer.alloc(1);
+        // An interrupted write can leave an incomplete or unterminated line.
+        const needsLF = size > 0 && fs.readSync(fd, tail, 0, 1, size - 1) === 1 && tail[0] !== 0x0a;
+        fs.appendFileSync(fd, needsLF ? `\n${records}` : records);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
   } catch {
     /* 事件写不进去不影响巡检 */
   }
