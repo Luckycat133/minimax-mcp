@@ -10,6 +10,7 @@ const gui = require('../gateway/gui');
 const agent = require('../gateway/agent');
 const questions = require('../gateway/questions');
 const { cdp } = require('../gateway/cdp');
+const { loadNativeAutoResumeMap } = require('../gateway/resume');
 const qn = require('./questionnaire');
 const brief = require('../gateway/brief');
 const audit = require('../gateway/audit');
@@ -79,7 +80,7 @@ async function dispatch(name, args = {}, ctx = null) {
 
         // A read is not authorization to install observers, resume work or schedule
         // another request. Native pending plans are evidence, not proof of a live daemon.
-        const plans = require('../gateway/resume').loadNativeAutoResumeMap();
+        const plans = loadNativeAutoResumeMap();
         s.recovery = { nativePendingPlans: plans.size };
         if (s.quota.isLimited === true || brQuotaErrors > 0) {
           const liveQuotaLimited = s.quota.isLimited === true;
