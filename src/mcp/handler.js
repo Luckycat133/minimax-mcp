@@ -27,7 +27,7 @@ const {
   LEGACY_TOOLS,
   normalizeArgs,
   auditLevel,
-} = require('./handler-legacy');
+} = require('./protocol');
 
 /** 客户端是否协商了 Tasks 扩展。由 stdio-server 在 initialize 时设置。 */
 let tasksEnabled = false;
