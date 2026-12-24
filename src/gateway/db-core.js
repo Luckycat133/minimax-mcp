@@ -12,10 +12,26 @@ const path = require('node:path');
 const DB_PATH = process.env.MINIMAX_DB_PATH || path.join(os.homedir(), '.minimax/v2/sqlite/runtime-state.sqlite');
 const SQLITE_BIN = process.env.MINIMAX_SQLITE_BIN || 'sqlite3';
 
+function createSqlParamError(message) {
+  const err = new Error(message);
+  err.code = 'ERR_SQL_PARAM';
+  return err;
+}
+
+function recordDbDebug(stage, error) {
+  if (process.env.MINIMAX_MCP_DEBUG === '1') {
+    const msg = error && error.message ? error.message : String(error);
+    process.stderr.write(`[minimax-mcp:db-core:${stage}] ${msg}\n`);
+  }
+}
+
 function dbExists() {
   try {
     return fs.statSync(DB_PATH).isFile();
-  } catch {
+  } catch (error) {
+    if (error && error.code !== 'ENOENT') {
+      recordDbDebug('dbExists', error);
+    }
     return false;
   }
 }
@@ -24,54 +40,149 @@ function safeParse(text, fallback = null) {
   if (typeof text !== 'string' || !text) return fallback;
   try {
     return JSON.parse(text);
-  } catch {
+  } catch (error) {
+    recordDbDebug('safeParse', error);
     return fallback;
   }
 }
 
 /**
  * sqlite3 CLI 不支持把绑定参数放在 SQL 后面（多出来的 argv 会被当成下一条 SQL），
- * 所以这里把参数转义后直接内联。数字/布尔做严格校验，字符串用双写单引号转义。
+ * 所以这里把参数转义后直接内联。数字/布尔做严格校验，字符串用双写单引号转义，
+ * 并将嵌入的 NUL 字节编码为 SQLite `char(0)` 拼接表达式，避免 execFileSync 因 argv 含 `\0` 崩溃。
  */
 function literal(value) {
   if (value === null || value === undefined) return 'NULL';
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new Error('非法数字参数');
+    if (!Number.isFinite(value)) throw createSqlParamError('非法数字参数');
     return String(value);
   }
   if (typeof value === 'boolean') return value ? '1' : '0';
-  return `'${String(value).replace(/'/g, "''")}'`;
+  const escaped = String(value).replace(/'/g, "''");
+  if (!escaped.includes('\0')) return `'${escaped}'`;
+  return escaped.split('\0').map((part) => `'${part}'`).join(' || char(0) || ');
 }
 
 /**
  * 把 ? 占位符换成转义后的字面量。
- * 只在单引号外面替换，避免误改字符串字面量里的问号（如 like '%?%'）。
+ * 跳过单引号字符串、双引号/反引号/方括号标识符以及单行/多行 SQL 注释中的问号。
  */
 function inlineParams(sql, params) {
+  if (typeof sql !== 'string') {
+    throw createSqlParamError('SQL 语句必须是字符串');
+  }
+  const list = Array.isArray(params) ? params : [];
   let out = '';
   let i = 0;
-  let inQuote = false;
+  let mode = 'code';
+
   for (let pos = 0; pos < sql.length; pos += 1) {
     const ch = sql[pos];
-    if (ch === "'") {
-      if (inQuote && sql[pos + 1] === "'") {
-        out += "''";
-        pos += 1;
-        continue;
+    const next = sql[pos + 1];
+
+    if (mode === 'single') {
+      out += ch;
+      if (ch === "'") {
+        if (next === "'") {
+          out += "'";
+          pos += 1;
+        } else {
+          mode = 'code';
+        }
       }
-      inQuote = !inQuote;
+      continue;
+    }
+
+    if (mode === 'double') {
+      out += ch;
+      if (ch === '"') {
+        if (next === '"') {
+          out += '"';
+          pos += 1;
+        } else {
+          mode = 'code';
+        }
+      }
+      continue;
+    }
+
+    if (mode === 'backtick') {
+      out += ch;
+      if (ch === '`') {
+        if (next === '`') {
+          out += '`';
+          pos += 1;
+        } else {
+          mode = 'code';
+        }
+      }
+      continue;
+    }
+
+    if (mode === 'bracket') {
+      out += ch;
+      if (ch === ']') mode = 'code';
+      continue;
+    }
+
+    if (mode === 'line_comment') {
+      out += ch;
+      if (ch === '\n') mode = 'code';
+      continue;
+    }
+
+    if (mode === 'block_comment') {
+      out += ch;
+      if (ch === '*' && next === '/') {
+        out += '/';
+        pos += 1;
+        mode = 'code';
+      }
+      continue;
+    }
+
+    if (ch === "'") {
+      mode = 'single';
       out += ch;
       continue;
     }
-    if (ch === '?' && !inQuote) {
-      if (i >= params.length) throw new Error('SQL 占位符数量与参数不一致');
-      out += literal(params[i]);
+    if (ch === '"') {
+      mode = 'double';
+      out += ch;
+      continue;
+    }
+    if (ch === '`') {
+      mode = 'backtick';
+      out += ch;
+      continue;
+    }
+    if (ch === '[') {
+      mode = 'bracket';
+      out += ch;
+      continue;
+    }
+    if (ch === '-' && next === '-') {
+      mode = 'line_comment';
+      out += '--';
+      pos += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      mode = 'block_comment';
+      out += '/*';
+      pos += 1;
+      continue;
+    }
+    if (ch === '?') {
+      if (i >= list.length) throw createSqlParamError('SQL 占位符数量与参数不一致');
+      out += literal(list[i]);
       i += 1;
       continue;
     }
     out += ch;
   }
-  if (i !== params.length) throw new Error(`SQL 占位符 ${i} 个但给了 ${params.length} 个参数`);
+
+  if (i !== list.length) throw createSqlParamError(`SQL 占位符 ${i} 个但给了 ${list.length} 个参数`);
   return out;
 }
 
@@ -81,7 +192,8 @@ function query(sql, params = []) {
     throw new Error(`找不到 MiniMax 数据库: ${DB_PATH}`);
   }
   const inlined = inlineParams(sql, params);
-  const out = execFileSync(SQLITE_BIN, ['-readonly', '-json', DB_PATH, inlined], {
+  const safeDbPath = DB_PATH.startsWith('-') ? path.resolve(DB_PATH) : DB_PATH;
+  const out = execFileSync(SQLITE_BIN, ['-readonly', '-json', safeDbPath, inlined], {
     encoding: 'utf8',
     timeout: 15000,
     maxBuffer: 32 * 1024 * 1024,
@@ -91,7 +203,8 @@ function query(sql, params = []) {
   try {
     const parsed = JSON.parse(text);
     return Array.isArray(parsed) ? parsed : [parsed];
-  } catch {
+  } catch (error) {
+    recordDbDebug('query.parse', error);
     throw new Error('sqlite3 输出不是合法 JSON');
   }
 }
@@ -103,7 +216,11 @@ function one(sql, params = []) {
 function optionalCount(sql, params = []) {
   try {
     return Number(one(sql, params)?.n || 0);
-  } catch {
+  } catch (error) {
+    if (error && error.code === 'ERR_SQL_PARAM') {
+      throw error;
+    }
+    recordDbDebug('optionalCount', error);
     return 0;
   }
 }
@@ -139,7 +256,7 @@ const extractFocusSnippet = (text, keyword, maxLen = 90) => {
   // SQLite LIKE folds ASCII case, not whitespace. Locate the actual hit
   // before flattening, or an earlier look-alike may take its place.
   const kw = String(keyword || '').trim();
-  const fold = s => s.replace(/[A-Z]+/g, part => part.toLowerCase());
+  const fold = (s) => s.replace(/[A-Z]+/g, (part) => part.toLowerCase());
   const hit = /[a-zA-Z]/.test(kw) ? fold(raw).indexOf(fold(kw)) : raw.indexOf(kw);
   if (hit < 0) return `${str.slice(0, previewBoundary(str, maxLen))}…`;
   // The prefix may end with a separator that remains in the full preview.
@@ -150,12 +267,14 @@ const extractFocusSnippet = (text, keyword, maxLen = 90) => {
   return `${start > 0 ? '…' : ''}${str.slice(start, end).trim()}${end < str.length ? '…' : ''}`;
 };
 
-const escapeLike = (value) => value.replace(/[\\%_]/g, (c) => `\\${c}`);
+const escapeLike = (value) => String(value ?? '').replace(/[\\%_]/g, (c) => `\\${c}`);
 
 module.exports = {
   DB_PATH,
   dbExists,
   safeParse,
+  literal,
+  inlineParams,
   query,
   one,
   optionalCount,
