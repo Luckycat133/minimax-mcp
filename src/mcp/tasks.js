@@ -28,18 +28,39 @@ const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const isTaskRecord = isPlainObject;
 
+function quarantineCorruptStore(err) {
+  try {
+    if (!fs.existsSync(STORE_PATH)) return;
+    const stamp = `${Date.now()}.${process.pid}`;
+    fs.renameSync(STORE_PATH, `${STORE_PATH}.corrupt.${stamp}`);
+    if (process.env.DEBUG_MINIMAX_MCP) {
+      console.error(`[tasks] quarantined corrupt store at ${STORE_PATH}.corrupt.${stamp}:`, err?.message || err);
+    }
+  } catch (quarantineErr) {
+    if (process.env.DEBUG_MINIMAX_MCP) {
+      console.error('[tasks] failed to quarantine corrupt store:', quarantineErr?.message || quarantineErr);
+    }
+  }
+}
+
 /** working → completed | failed | canceled */
 function load() {
   try {
-    const parsed = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8'));
-    if (!isPlainObject(parsed)) return {};
+    const raw = fs.readFileSync(STORE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!isPlainObject(parsed)) {
+      quarantineCorruptStore(new Error('Store root is not a plain object'));
+      return {};
+    }
     const clean = {};
     for (const [k, v] of Object.entries(parsed)) {
       if (DANGEROUS_KEYS.has(k)) continue;
       clean[k] = v;
     }
     return clean;
-  } catch {
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return {};
+    quarantineCorruptStore(err);
     return {};
   }
 }
@@ -49,13 +70,22 @@ function save(tasks) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const nonce = crypto.randomBytes(6).toString('hex');
   const tmp = `${STORE_PATH}.${process.pid}.${nonce}.tmp`;
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+  const payload = `${JSON.stringify(tasks, null, 2)}\n`;
+  let fd;
   try {
-    fs.writeFileSync(fd, `${JSON.stringify(tasks, null, 2)}\n`, 'utf8');
-  } finally {
+    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    fs.writeFileSync(fd, payload, 'utf8');
+    try { fs.fsyncSync(fd); } catch {}
     fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmp, STORE_PATH);
+  } catch (err) {
+    if (fd !== null && fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
   }
-  fs.renameSync(tmp, STORE_PATH);
 }
 
 function readOwnRecord(store, taskId) {
@@ -66,7 +96,7 @@ function readOwnRecord(store, taskId) {
 
 function create(meta = {}) {
   const tasks = load();
-  const taskId = `task_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const taskId = `task_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
   const now = Date.now();
   tasks[taskId] = {
     taskId,
@@ -106,26 +136,51 @@ function listWorking() {
   );
 }
 
+const ALLOWED_STATUS_TRANSITIONS = {
+  working: new Set(['working', 'completed', 'failed', 'canceled']),
+  completed: new Set(['completed']),
+  failed: new Set(['failed']),
+  canceled: new Set(['canceled']),
+};
+
 function update(taskId, patch) {
+  if (typeof taskId !== 'string' || !taskId || DANGEROUS_KEYS.has(taskId)) return null;
   const tasks = load();
   const t = readOwnRecord(tasks, taskId);
   if (!t) return null;
-  Object.assign(t, patch, { updatedAt: Date.now() });
+  if (TERMINAL_STATUSES.has(t.status)) return t;
+  const safePatch = {};
+  if (isPlainObject(patch)) {
+    for (const [k, v] of Object.entries(patch)) {
+      if (DANGEROUS_KEYS.has(k)) continue;
+      if (k === 'status') {
+        const allowed = ALLOWED_STATUS_TRANSITIONS[t.status] || new Set();
+        if (!allowed.has(v)) continue;
+      }
+      safePatch[k] = v;
+    }
+  }
+  Object.assign(t, safePatch, { updatedAt: Date.now() });
   save(tasks);
   return t;
 }
 
 function cancel(taskId) {
-  const t = get(taskId);
+  const tasks = load();
+  const t = readOwnRecord(tasks, taskId);
   if (!t) return null;
   if (TERMINAL_STATUSES.has(t.status)) return t;
-  return update(taskId, { status: 'canceled', statusMessage: '已取消' });
+  Object.assign(t, { status: 'canceled', statusMessage: '已取消', updatedAt: Date.now() });
+  save(tasks);
+  return t;
 }
 
 /** 清理超过 retainHours 的终态任务，避免无限增长。 */
 function prune(retainHours = 72) {
+  const parsedHours = Number(retainHours);
+  const safeHours = Number.isFinite(parsedHours) && parsedHours >= 0 ? parsedHours : 72;
   const tasks = load();
-  const cutoff = Date.now() - retainHours * 3600 * 1000;
+  const cutoff = Date.now() - safeHours * 3600 * 1000;
   let removed = 0;
   for (const [id, t] of Object.entries(tasks)) {
     // 用 <= ：retainHours=0 的含义是"连刚结束的也清掉"，严格小于会把同一毫秒内结束的任务漏下

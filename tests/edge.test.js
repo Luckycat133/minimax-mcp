@@ -15,9 +15,20 @@ const { createSuite, parsePayload: payload } = require('./helpers/check-runner')
 const TMP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'minimax-mcp-test-'));
 process.on('exit', () => fs.rmSync(TMP_HOME, { recursive: true, force: true }));
 const fixture = createRuntimeFixture(TMP_HOME);
+const prevEnv = {
+  MINIMAX_MCP_HOME: process.env.MINIMAX_MCP_HOME,
+  MINIMAX_DB_PATH: process.env.MINIMAX_DB_PATH,
+  MINIMAX_SQLITE_BIN: process.env.MINIMAX_SQLITE_BIN,
+};
 process.env.MINIMAX_MCP_HOME = TMP_HOME;
 process.env.MINIMAX_DB_PATH = fixture.dbPath;
 process.env.MINIMAX_SQLITE_BIN = 'sqlite3';
+process.on('exit', () => {
+  for (const [key, value] of Object.entries(prevEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
 
 const execFileSync = childProcess.execFileSync;
 mock.method(childProcess, 'execFileSync', (command, args, options) => {

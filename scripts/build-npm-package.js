@@ -43,6 +43,8 @@ const MUST_NOT_CONTAIN = [
   'package/dist',
 ];
 
+const OPTIONAL_MCPB_METADATA = ['AGENTS.md', 'glama.json'];
+
 function sh(cmd, args, cwd) {
   return execFileSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 }
@@ -50,6 +52,10 @@ function sh(cmd, args, cwd) {
 function buildTarball(workDir) {
   const packOut = sh('npm', ['pack', '--pack-destination', workDir, '--silent'], ROOT);
   const tarball = packOut.trim().split('\n').pop().trim();
+  if (!tarball || !tarball.endsWith('.tgz')) {
+    console.error(`npm pack 产出异常文件名：${tarball}`);
+    throw new Error('npm package verification failed');
+  }
   const tarballPath = path.join(workDir, tarball);
   if (!fs.existsSync(tarballPath)) {
     console.error(`npm pack 没产出 tarball：${tarball}`);
@@ -91,10 +97,14 @@ function buildTarball(workDir) {
   console.log('\nnpm 包校验通过');
 }
 
-fs.mkdirSync(DIST, { recursive: true });
-const workDir = fs.mkdtempSync(path.join(DIST, '.npm-pack-'));
-try {
-  buildTarball(workDir);
-} finally {
-  fs.rmSync(workDir, { recursive: true, force: true });
+if (require.main === module) {
+  fs.mkdirSync(DIST, { recursive: true });
+  const workDir = fs.mkdtempSync(path.join(DIST, '.npm-pack-'));
+  try {
+    buildTarball(workDir);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
 }
+
+module.exports = { OPTIONAL_MCPB_METADATA, buildTarball };

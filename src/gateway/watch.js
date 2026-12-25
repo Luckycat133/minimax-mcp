@@ -287,7 +287,11 @@ async function tick(opts = {}) {
           }
         }
       }
-    } catch { /* 自动续传异常不影响巡检保存 */ }
+    } catch (err) {
+      if (process.env.DEBUG_MINIMAX_MCP) {
+        console.error('[watch] autoResume failed:', err?.message || err);
+      }
+    }
   }
 
   // ---------- 保存状态 ----------

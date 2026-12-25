@@ -28,7 +28,10 @@ jobs:
           node-version: '22'
       - name: Run static syntax and type checks
         run: |
-          git ls-files '*.js' | xargs -r node --check
+          files=$(git ls-files '*.js')
+          if [ -n "$files" ]; then
+            printf '%s\n' "$files" | xargs node --check
+          fi
           python3 -m py_compile scripts/mac_gui.py
           swiftc -typecheck scripts/ocr.swift
       - name: Run isolated stdio and fixture tests

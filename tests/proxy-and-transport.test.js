@@ -310,3 +310,87 @@ describe('MiniMaxCDPTransport.probePort hardening', () => {
     assert.equal(result.ok, false);
   });
 });
+
+describe('proxy hop-by-hop, CRLF, SSE, and 401 cache invalidation', () => {
+  const servers = [];
+  after(async () => {
+    for (const s of servers.splice(0)) {
+      await closeServer(s);
+    }
+  });
+
+  it('strips hop-by-hop headers, sanitizes CRLF, sets SSE headers, and invalidates cached token on 401', async () => {
+    let upstreamCall = 0;
+    let discoverCalls = 0;
+
+    const upstream = await listenServer(http.createServer((req, res) => {
+      upstreamCall += 1;
+      if (req.url === '/auth-check') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'token_expired' }));
+        return;
+      }
+      if (req.url === '/sse') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          Connection: 'keep-alive, X-Secret-Hop',
+          'X-Secret-Hop': 'should-drop',
+          'Keep-Alive': 'timeout=5',
+          'Transfer-Encoding': 'chunked',
+          'X-Safe': 'ok-value',
+        });
+        res.write('data: hello\n\n');
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ call: upstreamCall }));
+    }));
+    servers.push(upstream);
+    const upstreamPort = upstream.address().port;
+
+    const proxy = await createProxyServer(0, '127.0.0.1', {
+      authToken: 'secret-tok',
+      discover: async () => {
+        discoverCalls += 1;
+        return { port: upstreamPort, token: `tok-${discoverCalls}` };
+      },
+    });
+    servers.push(proxy);
+    const proxyPort = proxy.address().port;
+
+    const sseRes = await httpRequest({
+      hostname: '127.0.0.1',
+      port: proxyPort,
+      path: '/sse',
+      method: 'GET',
+      headers: { Authorization: 'Bearer secret-tok' },
+    });
+    assert.equal(sseRes.statusCode, 200);
+    assert.equal(sseRes.headers['x-secret-hop'], undefined);
+    assert.equal(sseRes.headers['keep-alive'], undefined);
+    assert.match(sseRes.headers['cache-control'] || '', /no-cache/);
+    assert.equal(sseRes.headers['x-accel-buffering'], 'no');
+    assert.ok(!String(sseRes.headers['x-safe'] || '').includes('\r'));
+    assert.ok(!String(sseRes.headers['x-safe'] || '').includes('\n'));
+
+    const unauthUpstream = await httpRequest({
+      hostname: '127.0.0.1',
+      port: proxyPort,
+      path: '/auth-check',
+      method: 'GET',
+      headers: { Authorization: 'Bearer secret-tok' },
+    });
+    assert.equal(unauthUpstream.statusCode, 401);
+
+    const afterRefresh = await httpRequest({
+      hostname: '127.0.0.1',
+      port: proxyPort,
+      path: '/after',
+      method: 'GET',
+      headers: { Authorization: 'Bearer secret-tok' },
+    });
+    assert.equal(afterRefresh.statusCode, 200);
+    assert.ok(discoverCalls >= 2, `expected cache invalidation to trigger re-discovery, got ${discoverCalls}`);
+  });
+});

@@ -20,7 +20,7 @@ npm run pack:mcpb    # 打 .mcpb bundle 并解包验证能 require
 1. **数据库只读**：MiniMax App 运行时有内存缓存，直接写 SQLite 会导致状态不一致。
 2. **零第三方依赖**：SQLite 走系统 `sqlite3` CLI（参数转义后内联），GUI 走 `python3` ctypes，传输层自写。
 3. **控制工具先过前台校验**：不在前台必须直接报错，禁止硬点；`minimax_send_message` 默认不发送（`send: true` 才回车），发送/答问卷后必须回库验证（`verified` 以数据库为准，不信“我点了”）。
-4. **增删工具同步清单**：同步更新 `src/mcp/tools.js`、`skills/minimax-mcp/references/mcp-tool-contracts.json`、`glama.json`（tools 计数）及 `tests/smoke.test.js`。
+4. **增删工具同步清单**：同步更新 `src/mcp/tools.js`、`skills/minimax-mcp/references/mcp-tool-contracts.json`、`glama.json`（tools 计数）、`tests/smoke.test.js` 及 `tests/contract.test.js`。
 5. **契约版本与协议版本分离**：`CONTRACT_VERSION`（工具面版本）与 MCP 协议修订号不要混用。
 
 ## 高危踩坑警告（均已修，勿回退）

@@ -109,9 +109,18 @@ class StdioLineDecoder {
       return;
     }
     if (this.bytes > 0) {
-      const lineBuf = Buffer.concat(this.chunks, this.bytes);
+      const rawBuf = Buffer.concat(this.chunks, this.bytes);
       this.chunks = [];
       this.bytes = 0;
+      const lineBuf = rawBuf.length > 0 && rawBuf[rawBuf.length - 1] === 0x0d
+        ? rawBuf.subarray(0, rawBuf.length - 1)
+        : rawBuf;
+      if (lineBuf.length > this.maxLineBytes) {
+        if (typeof this.onError === 'function') {
+          this.onError(new Error('请求体积超过上限'));
+        }
+        return;
+      }
       this._emitLine(lineBuf);
     }
   }

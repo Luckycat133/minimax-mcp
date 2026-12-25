@@ -38,12 +38,20 @@ class MiniMaxCDPTransport {
     this._idleTimer = null;
     this._pendingRequests = 0;
     this.lastError = null;
+    this._inflightCleanup = new Set();
+  }
+
+  _clearInflightRequests() {
+    for (const cleanup of [...this._inflightCleanup]) {
+      cleanup();
+    }
+    this._inflightCleanup.clear();
   }
 
   _recordError(stage, error) {
     const message = error && error.message ? error.message : String(error);
     this.lastError = { stage, message };
-    if (process.env.MINIMAX_MCP_DEBUG === '1') {
+    if (process.env.MINIMAX_MCP_DEBUG === '1' || process.env.DEBUG_MINIMAX_MCP) {
       process.stderr.write(`[minimax-mcp:cdp:${stage}] ${message}\n`);
     }
   }
@@ -271,7 +279,12 @@ class MiniMaxCDPTransport {
           ws.removeEventListener('message', onMessage);
           ws.removeEventListener('close', onClose);
           ws.removeEventListener('error', onError);
+          this._inflightCleanup.delete(cleanup);
           return true;
+        };
+        const cleanup = () => {
+          if (!finish()) return;
+          reject(new Error(`CDP request cancelled during ${method} (id=${id})`));
         };
         const onClose = () => {
           if (!finish()) return;
@@ -307,6 +320,7 @@ class MiniMaxCDPTransport {
           timer.unref();
         }
 
+        this._inflightCleanup.add(cleanup);
         ws.addEventListener('message', onMessage);
         ws.addEventListener('close', onClose);
         ws.addEventListener('error', onError);
@@ -329,6 +343,10 @@ class MiniMaxCDPTransport {
       returnByValue: true,
       awaitPromise: true,
     });
+    if (res?.exceptionDetails) {
+      const desc = res.exceptionDetails.text || res.exceptionDetails.exception?.description || 'CDP evaluation exception';
+      throw new Error(`CDP evaluate failed: ${desc}`);
+    }
     return res?.result ? res.result.value : null;
   }
 
@@ -336,6 +354,7 @@ class MiniMaxCDPTransport {
     this._epoch += 1;
     this._connecting = null;
     this._clearIdleTimer();
+    this._clearInflightRequests();
     this._disposeSockets();
   }
 }

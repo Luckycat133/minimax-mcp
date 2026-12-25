@@ -4,11 +4,13 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const db = require('../gateway/db');
 const gui = require('../gateway/gui');
 const agent = require('../gateway/agent');
 const questions = require('../gateway/questions');
 const { cdp } = require('../gateway/cdp');
+const { loadNativeAutoResumeMap } = require('../gateway/resume');
 const qn = require('./questionnaire');
 const brief = require('../gateway/brief');
 const audit = require('../gateway/audit');
@@ -26,7 +28,7 @@ const {
   LEGACY_TOOLS,
   normalizeArgs,
   auditLevel,
-} = require('./handler-legacy');
+} = require('./protocol');
 
 /** 客户端是否协商了 Tasks 扩展。由 stdio-server 在 initialize 时设置。 */
 let tasksEnabled = false;
@@ -69,12 +71,16 @@ async function dispatch(name, args = {}, ctx = null) {
               stalledSessions: br.counts.stalled || 0,
               quotaErrorSessions: brQuotaErrors,
             };
-          } catch {}
+          } catch (err) {
+            if (process.env.DEBUG_MINIMAX_MCP) {
+              console.error('[handler] brief attention failed:', err?.message || err);
+            }
+          }
         }
 
         // A read is not authorization to install observers, resume work or schedule
         // another request. Native pending plans are evidence, not proof of a live daemon.
-        const plans = require('../gateway/resume').loadNativeAutoResumeMap();
+        const plans = loadNativeAutoResumeMap();
         s.recovery = { nativePendingPlans: plans.size };
         if (s.quota.isLimited === true || brQuotaErrors > 0) {
           const liveQuotaLimited = s.quota.isLimited === true;
@@ -261,13 +267,19 @@ async function dispatch(name, args = {}, ctx = null) {
 
           if (await cdp.isAvailable() && args.mode !== 'region') {
             try {
-              const outDir = path.join(__dirname, '..', '..', 'scripts', 'screenshots');
+              const outDir = process.env.MINIMAX_MCP_HOME
+                ? path.join(process.env.MINIMAX_MCP_HOME, 'screenshots')
+                : path.join(os.tmpdir(), 'minimax-mcp', 'screenshots');
               fs.mkdirSync(outDir, { recursive: true });
               const safe = gui.safeShotName(args.name, 'minimax');
               const targetPath = path.join(outDir, `${safe}_${Date.now()}.png`);
               const res = await cdp.captureScreenshot(targetPath);
               if (res?.path) return ok({ path: res.path, bytes: res.bytes, via: 'cdp' });
-            } catch {}
+            } catch (err) {
+              if (process.env.DEBUG_MINIMAX_MCP) {
+                console.error('[handler] cdp screenshot fallback:', err?.message || err);
+              }
+            }
           }
           return ok(gui.screenshot(args.name || 'minimax', args.mode || 'screen', region));
         }
@@ -275,8 +287,10 @@ async function dispatch(name, args = {}, ctx = null) {
         if (action === 'activate') {
           let debug;
           if (args.relaunchWithDebug) {
-            const { launchWithDebug } = require(path.join(__dirname, '..', '..', 'scripts', 'launch-with-debug'));
-            debug = await launchWithDebug();
+            if (typeof agent.relaunchWithDebug !== 'function') {
+              return fail('当前网关不支持 relaunchWithDebug');
+            }
+            debug = await agent.relaunchWithDebug();
             if (!debug.ok) return fail(`挂载调试端口重启失败: ${debug.error}`);
           }
           const activated = await agent.activate(ctx);
@@ -328,10 +342,17 @@ async function callTool(name, args = {}, ctx = null) {
   const result = await dispatch(name, args, ctx);
   if (level !== 'read') {
     const payload = parsePayload(result);
+    const okFlag = result.isError === true
+      ? false
+      : payload?.verified === false
+        ? false
+        : payload?.verified === true || payload?.saved === true
+          ? true
+          : null;
     const recorded = audit.record({
       tool: callerName, level, args, ms: Date.now() - started,
       ...(operationId ? { phase: 'outcome', operationId } : {}),
-      ok: result.isError !== true && payload?.verified !== false,
+      ok: okFlag,
       target: payload && (payload.inputAt || payload.clicked || payload.sessionId)
         ? { at: payload.inputAt, clicked: payload.clicked, sessionId: payload.sessionId }
         : undefined,

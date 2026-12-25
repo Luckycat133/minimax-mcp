@@ -63,7 +63,10 @@ function readJsonObject(filePath) {
 
 function defaultParsePayload(result) {
   try {
-    return JSON.parse(result.content[0].text);
+    const content = result && Array.isArray(result.content) ? result.content : null;
+    const text = content && content[0] && typeof content[0].text === 'string' ? content[0].text : null;
+    if (!text) return null;
+    return JSON.parse(text);
   } catch {
     return null;
   }
@@ -118,7 +121,7 @@ function savePolicy(patch = {}) {
     merged.autoResume = { ...stripNullish(current.autoResume), ...stripNullish(patch.autoResume) };
   }
   ensureDir();
-  fs.writeFileSync(POLICY_FILE, `${JSON.stringify(merged, null, 2)}\n`);
+  writeFileAtomic(POLICY_FILE, `${JSON.stringify(merged, null, 2)}\n`);
   return merged;
 }
 
@@ -157,9 +160,13 @@ function loadState() {
 function saveState(state) {
   try {
     ensureDir();
-    fs.writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 1)}\n`);
-  } catch {
-    /* 状态写不进去不该让巡检失败 */
+    writeFileAtomic(STATE_FILE, `${JSON.stringify(state, null, 1)}\n`);
+    return true;
+  } catch (err) {
+    if (process.env.DEBUG_MINIMAX_MCP) {
+      console.error('[watch-io] failed to save state:', err?.message || err);
+    }
+    return false;
   }
 }
 
@@ -221,9 +228,61 @@ function writeReport(result, briefData) {
       }
       lines.push('');
     }
-    fs.writeFileSync(REPORT_FILE, `${lines.join('\n')}\n`);
+    writeFileAtomic(REPORT_FILE, `${lines.join('\n')}\n`);
   } catch {
     /* 报告写不进去不影响巡检 */
+  }
+}
+
+const LOCK_RETRY_MS = 10;
+const LOCK_STALE_MS = 30000;
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function withEventLock(fn) {
+  const lockPath = `${EVENT_FILE}.lock`;
+  const deadline = Date.now() + 5000;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+      fs.writeFileSync(fd, `${process.pid}\n`);
+      fs.closeSync(fd);
+      acquired = true;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const st = fs.statSync(lockPath);
+        let ownerDead = false;
+        try {
+          const rawPid = Number.parseInt(fs.readFileSync(lockPath, 'utf8').trim(), 10);
+          ownerDead = !isPidAlive(rawPid);
+        } catch { /* unreadable or missing pid */ }
+        if (ownerDead || Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch { /* lock removed between stat and unlink */ }
+      if (Date.now() >= deadline) throw new Error('Timed out acquiring events lock');
+      sleepSync(LOCK_RETRY_MS);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.unlinkSync(lockPath); } catch {}
   }
 }
 
@@ -231,20 +290,22 @@ function appendEvents(list) {
   if (!list.length) return;
   try {
     ensureDir();
-    try {
-      if (fs.statSync(EVENT_FILE).size > MAX_EVENT_BYTES) fs.renameSync(EVENT_FILE, PREVIOUS_EVENT_FILE);
-    } catch { /* 首次写 */ }
-    const records = `${list.map((e) => JSON.stringify(e)).join('\n')}\n`;
-    const fd = fs.openSync(EVENT_FILE, 'a+');
-    try {
-      const size = fs.fstatSync(fd).size;
-      const tail = Buffer.alloc(1);
-      // An interrupted write can leave an incomplete or unterminated line.
-      const needsLF = size > 0 && fs.readSync(fd, tail, 0, 1, size - 1) === 1 && tail[0] !== 0x0a;
-      fs.appendFileSync(fd, needsLF ? `\n${records}` : records);
-    } finally {
-      fs.closeSync(fd);
-    }
+    withEventLock(() => {
+      try {
+        if (fs.statSync(EVENT_FILE).size > MAX_EVENT_BYTES) fs.renameSync(EVENT_FILE, PREVIOUS_EVENT_FILE);
+      } catch { /* 首次写 */ }
+      const records = `${list.map((e) => JSON.stringify(e)).join('\n')}\n`;
+      const fd = fs.openSync(EVENT_FILE, 'a+');
+      try {
+        const size = fs.fstatSync(fd).size;
+        const tail = Buffer.alloc(1);
+        // An interrupted write can leave an incomplete or unterminated line.
+        const needsLF = size > 0 && fs.readSync(fd, tail, 0, 1, size - 1) === 1 && tail[0] !== 0x0a;
+        fs.appendFileSync(fd, needsLF ? `\n${records}` : records);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
   } catch {
     /* 事件写不进去不影响巡检 */
   }

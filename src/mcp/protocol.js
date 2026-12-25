@@ -1,6 +1,6 @@
 'use strict';
 
-/** handler-legacy.js — MCP 响应包装、旧工具别名归一化、审计分级与唤醒提示。 */
+/** protocol.js — MCP 响应包装、旧工具别名归一化、审计分级与唤醒提示。 */
 
 const db = require('../gateway/db');
 const ann = require('./annotations');
