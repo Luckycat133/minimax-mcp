@@ -84,7 +84,6 @@ test('prepared runtime boots without its Documents source and verifies source ha
     assert.equal(JSON.parse(fs.readFileSync(path.join(prepared.runtimeDir, 'package.json'), 'utf8')).type, 'commonjs');
     assert.equal(prepareCheckin(options).runtimeDir, prepared.runtimeDir);
     assert.equal(fs.existsSync(prepared.plistPath), false); // Preparing does not install/load.
-    execFileSync('plutil', ['-lint', prepared.candidatePath], { stdio: 'pipe' });
     assert.ok(prepared.plist.includes('home &amp; fixture'));
     assert.ok(prepared.plist.includes('<integer>7200</integer>'));
     fs.rmSync(path.join(options.root, 'Documents'), { recursive: true, force: true });
@@ -92,6 +91,16 @@ test('prepared runtime boots without its Documents source and verifies source ha
       "global.fetch=()=>{throw new Error('Network forbidden in bootstrap fixture')};require(process.argv[1]);require(process.argv[2]);process.stdout.write('booted')",
       prepared.entryPath, path.join(prepared.runtimeDir, 'src/gateway/quota.js')], { encoding: 'utf8', cwd: prepared.runtimeDir, timeout: 5000 });
     assert.equal(output, 'booted');
+  } finally { fs.rmSync(options.root, { recursive: true, force: true }); }
+});
+
+test('prepared launchd plist passes macOS plutil lint', {
+  skip: process.platform !== 'darwin' ? 'requires macOS plutil' : false,
+}, () => {
+  const options = fixture();
+  try {
+    const prepared = prepareCheckin(options);
+    execFileSync('plutil', ['-lint', prepared.candidatePath], { stdio: 'pipe' });
   } finally { fs.rmSync(options.root, { recursive: true, force: true }); }
 });
 

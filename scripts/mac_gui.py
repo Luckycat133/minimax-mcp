@@ -436,10 +436,22 @@ def cmd_axlist(pid, max_depth=4):
 
 def cmd_axclick(pid, xpath):
     app = ax.AXUIElementCreateApplication(int(pid))
+    if not app:
+        print("无法创建 AX 元素，检查辅助功能权限")
+        return
     el = app
-    for idx in xpath.split("/")[1:]:
+    parts = xpath.split("/")[1:]
+    for idx_str in parts:
+        try:
+            idx = int(idx_str)
+        except ValueError:
+            print(f"无效的 AX 路径索引: {idx_str}")
+            return
         kids = ax_children(el)
-        el = kids[int(idx)]
+        if idx < 0 or idx >= len(kids):
+            print(f"AX 路径索引越界: {idx} (共 {len(kids)} 个子元素)")
+            return
+        el = kids[idx]
     k = cfstr("AXPress")
     err = ax.AXUIElementPerformAction(el, k)
     cf.CFRelease(k)
@@ -518,7 +530,6 @@ def cmd_focused_window(pid):
     if err != 0 or not v.value:
         print(f"取焦点窗口失败: err={err}")
         return
-    pos = ax.AXValueCreate(ctypes.c_void_p(0)) if hasattr(ax, "AXValueCreate") else None
     pk = cfstr("AXPosition")
     pv = ctypes.c_void_p()
     ax.AXUIElementCopyAttributeValue(v, pk, ctypes.byref(pv))

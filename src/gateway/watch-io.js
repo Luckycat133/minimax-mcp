@@ -3,6 +3,7 @@
  * watch-io.js — 主动巡检的策略持久化、状态读写、快照采集与事件/报告落盘。
  */
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -14,13 +15,36 @@ const policyMod = require('./policy');
 const DIR = process.env.MINIMAX_MCP_HOME || path.join(os.homedir(), '.minimax-mcp');
 const STATE_FILE = path.join(DIR, 'watch-state.json');
 const EVENT_FILE = path.join(DIR, 'events.jsonl');
+const PREVIOUS_EVENT_FILE = EVENT_FILE + '.1';
 const REPORT_FILE = path.join(DIR, 'report.md');
 const POLICY_FILE = path.join(DIR, 'policy.json');
 const MAX_EVENT_BYTES = 1024 * 1024;
 const EMIT_TTL_MS = 24 * 3600 * 1000;
 
 function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasDangerousKeys(obj) {
+  if (!isPlainObject(obj)) return false;
+  return Object.prototype.hasOwnProperty.call(obj, '__proto__')
+    || Object.prototype.hasOwnProperty.call(obj, 'constructor')
+    || Object.prototype.hasOwnProperty.call(obj, 'prototype');
+}
+
+function writeFileAtomic(filePath, content, mode = 0o600) {
+  const suffix = crypto.randomBytes(6).toString('hex');
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${suffix}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode, flag: 'wx' });
+    try { fs.chmodSync(tmpPath, mode); } catch {}
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
 }
 
 function stripNullish(obj) {
@@ -39,7 +63,10 @@ function readJsonObject(filePath) {
 
 function defaultParsePayload(result) {
   try {
-    return JSON.parse(result.content[0].text);
+    const content = result && Array.isArray(result.content) ? result.content : null;
+    const text = content && content[0] && typeof content[0].text === 'string' ? content[0].text : null;
+    if (!text) return null;
+    return JSON.parse(text);
   } catch {
     return null;
   }
@@ -62,7 +89,25 @@ function idleSeconds() {
 }
 
 function loadPolicy() {
-  return readJsonObject(POLICY_FILE);
+  let bytes;
+  try {
+    bytes = fs.readFileSync(POLICY_FILE);
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};
+    throw new Error(`无法读取巡检配置 policy.json（${err.code || '读取失败'}）。请检查文件后重试。`, { cause: err });
+  }
+
+  let policy;
+  try {
+    // Accept one leading UTF-8 BOM, but never replace undecodable bytes in an existing file.
+    policy = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch (err) {
+    throw new Error('巡检配置 policy.json 不是有效的 UTF-8 JSON。请修复文件后重试。', { cause: err });
+  }
+  if (!isPlainObject(policy)) {
+    throw new Error('巡检配置 policy.json 的根必须是 JSON 对象。请修复文件后重试。');
+  }
+  return policy;
 }
 
 function savePolicy(patch = {}) {
@@ -76,7 +121,7 @@ function savePolicy(patch = {}) {
     merged.autoResume = { ...stripNullish(current.autoResume), ...stripNullish(patch.autoResume) };
   }
   ensureDir();
-  fs.writeFileSync(POLICY_FILE, `${JSON.stringify(merged, null, 2)}\n`);
+  writeFileAtomic(POLICY_FILE, `${JSON.stringify(merged, null, 2)}\n`);
   return merged;
 }
 
@@ -115,9 +160,13 @@ function loadState() {
 function saveState(state) {
   try {
     ensureDir();
-    fs.writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 1)}\n`);
-  } catch {
-    /* 状态写不进去不该让巡检失败 */
+    writeFileAtomic(STATE_FILE, `${JSON.stringify(state, null, 1)}\n`);
+    return true;
+  } catch (err) {
+    if (process.env.DEBUG_MINIMAX_MCP) {
+      console.error('[watch-io] failed to save state:', err?.message || err);
+    }
+    return false;
   }
 }
 
@@ -179,9 +228,61 @@ function writeReport(result, briefData) {
       }
       lines.push('');
     }
-    fs.writeFileSync(REPORT_FILE, `${lines.join('\n')}\n`);
+    writeFileAtomic(REPORT_FILE, `${lines.join('\n')}\n`);
   } catch {
     /* 报告写不进去不影响巡检 */
+  }
+}
+
+const LOCK_RETRY_MS = 10;
+const LOCK_STALE_MS = 30000;
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function withEventLock(fn) {
+  const lockPath = `${EVENT_FILE}.lock`;
+  const deadline = Date.now() + 5000;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+      fs.writeFileSync(fd, `${process.pid}\n`);
+      fs.closeSync(fd);
+      acquired = true;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const st = fs.statSync(lockPath);
+        let ownerDead = false;
+        try {
+          const rawPid = Number.parseInt(fs.readFileSync(lockPath, 'utf8').trim(), 10);
+          ownerDead = !isPidAlive(rawPid);
+        } catch { /* unreadable or missing pid */ }
+        if (ownerDead || Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch { /* lock removed between stat and unlink */ }
+      if (Date.now() >= deadline) throw new Error('Timed out acquiring events lock');
+      sleepSync(LOCK_RETRY_MS);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.unlinkSync(lockPath); } catch {}
   }
 }
 
@@ -189,10 +290,22 @@ function appendEvents(list) {
   if (!list.length) return;
   try {
     ensureDir();
-    try {
-      if (fs.statSync(EVENT_FILE).size > MAX_EVENT_BYTES) fs.renameSync(EVENT_FILE, `${EVENT_FILE}.1`);
-    } catch { /* 首次写 */ }
-    fs.appendFileSync(EVENT_FILE, `${list.map((e) => JSON.stringify(e)).join('\n')}\n`);
+    withEventLock(() => {
+      try {
+        if (fs.statSync(EVENT_FILE).size > MAX_EVENT_BYTES) fs.renameSync(EVENT_FILE, PREVIOUS_EVENT_FILE);
+      } catch { /* 首次写 */ }
+      const records = `${list.map((e) => JSON.stringify(e)).join('\n')}\n`;
+      const fd = fs.openSync(EVENT_FILE, 'a+');
+      try {
+        const size = fs.fstatSync(fd).size;
+        const tail = Buffer.alloc(1);
+        // An interrupted write can leave an incomplete or unterminated line.
+        const needsLF = size > 0 && fs.readSync(fd, tail, 0, 1, size - 1) === 1 && tail[0] !== 0x0a;
+        fs.appendFileSync(fd, needsLF ? `\n${records}` : records);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
   } catch {
     /* 事件写不进去不影响巡检 */
   }
@@ -208,13 +321,16 @@ function readEvents(since, limit = 50) {
     cutoff = t;
   }
 
-  let rows = [];
-  try {
-    const text = fs.readFileSync(EVENT_FILE, 'utf8');
-    rows = text.trim().split('\n').filter(Boolean).map((l) => db.safeParse(l)).filter(Boolean);
-  } catch {
-    return { events: [], count: 0, total: 0 };
-  }
+  // Retention is one rotated segment plus the current segment, oldest first.
+  // A missing segment (fresh install, or just after rotation) must not hide the other.
+  const rows = [PREVIOUS_EVENT_FILE, EVENT_FILE].flatMap((file) => {
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      return text.trim().split('\n').filter(Boolean).map((line) => db.safeParse(line)).filter(Boolean);
+    } catch {
+      return [];
+    }
+  });
 
   const filtered = cutoff === null ? rows : rows.filter((e) => Date.parse(e.at) >= cutoff);
   return { events: filtered.slice(-limit), count: filtered.length, total: rows.length };

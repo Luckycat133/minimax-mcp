@@ -10,6 +10,8 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { OPTIONAL_MCPB_METADATA } = require('./build-npm-package');
+
 const ROOT = path.join(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 
@@ -17,20 +19,43 @@ function sh(cmd, args, cwd) {
   return execFileSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 }
 
+function normalizePackResult(rawPack) {
+  if (Array.isArray(rawPack)) return rawPack[0] || null;
+  if (rawPack && typeof rawPack === 'object') {
+    if (Array.isArray(rawPack.files)) return rawPack;
+    const entries = Object.values(rawPack).filter((v) => v && typeof v === 'object');
+    const withFiles = entries.find((v) => Array.isArray(v.files));
+    if (withFiles) return withFiles;
+    if (entries.length === 1) {
+      return entries[0];
+    }
+  }
+  return null;
+}
+
 // The npm packlist defines the installed runtime. Copy via shell cp because
 // some hosts block Node's fs.copyFileSync for the Python helper.
 function copyServerFiles(serverDir) {
-  const [pack] = JSON.parse(sh('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], ROOT));
+  const rawPack = JSON.parse(sh('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], ROOT));
+  const pack = normalizePackResult(rawPack);
+  if (!pack || !Array.isArray(pack.files)) {
+    throw new TypeError(`Unexpected npm pack --json output: ${JSON.stringify(rawPack).slice(0, 200)}`);
+  }
   const groups = new Map();
-  const files = new Set([...pack.files.map((file) => file.path), 'AGENTS.md', 'glama.json']);
+  const optionalMetadata = OPTIONAL_MCPB_METADATA.filter((rel) => fs.existsSync(path.join(ROOT, rel)));
+  const files = new Set([...pack.files.map((file) => file.path), ...optionalMetadata]);
   for (const file of files) {
     const dest = path.join(serverDir, path.dirname(file));
-    if (!groups.has(dest)) groups.set(dest, []);
-    groups.get(dest).push(path.join(ROOT, file));
+    if (!groups.has(dest)) groups.set(dest, new Set());
+    groups.get(dest).add(path.join(ROOT, file));
   }
-  for (const [dest, sources] of groups) {
+  const CHUNK_SIZE = 128;
+  for (const [dest, sourcesSet] of groups) {
     fs.mkdirSync(dest, { recursive: true });
-    sh('cp', [...sources, dest]);
+    const sources = [...sourcesSet];
+    for (let i = 0; i < sources.length; i += CHUNK_SIZE) {
+      sh('cp', [...sources.slice(i, i + CHUNK_SIZE), dest]);
+    }
   }
 }
 

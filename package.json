@@ -34,6 +34,7 @@
     "scripts/install-watch-agent.js",
     "scripts/auto-checkin.js",
     "scripts/install-checkin-agent.js",
+    "glama.json",
     "skills/**/*",
     "README.md"
   ],

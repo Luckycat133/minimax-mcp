@@ -91,21 +91,57 @@ function auditFields(entry, at) {
   };
 }
 
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function withAuditLock(fn) {
+  const lockPath = `${FILE}.lock`;
+  const deadline = Date.now() + 5000;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+      fs.writeFileSync(fd, `${process.pid}\n`);
+      fs.closeSync(fd);
+      acquired = true;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const st = fs.lstatSync(lockPath);
+        if (Date.now() - st.mtimeMs > 30000) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch { /* lock removed */ }
+      if (Date.now() >= deadline) throw new Error('Timed out acquiring audit lock');
+      sleepSync(10);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.unlinkSync(lockPath); } catch {}
+  }
+}
+
 function appendLine(line, durable) {
   const append = (fd) => {
     fs.writeFileSync(fd, line);
     if (durable) fs.fsyncSync(fd);
   };
-  const reopen = withLog(WRITE, (fd, info) => {
-    if (info.size > MAX_BYTES) {
-      const current = fs.lstatSync(FILE, { throwIfNoEntry: false });
-      if (current?.ino === info.ino && current.dev === info.dev) fs.renameSync(FILE, `${FILE}.1`);
-      return true;
-    }
-    append(fd);
-    return false;
+  withAuditLock(() => {
+    const reopen = withLog(WRITE, (fd, info) => {
+      if (info.size > MAX_BYTES) {
+        const current = fs.lstatSync(FILE, { throwIfNoEntry: false });
+        if (current?.ino === info.ino && current.dev === info.dev) fs.renameSync(FILE, `${FILE}.1`);
+        return true;
+      }
+      append(fd);
+      return false;
+    });
+    if (reopen) withLog(WRITE, append);
   });
-  if (reopen) withLog(WRITE, append);
 }
 
 /** `ok` is the caller's observed outcome flag; an absent flag stays unknown. */

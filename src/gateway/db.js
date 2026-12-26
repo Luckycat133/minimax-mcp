@@ -42,13 +42,28 @@ function status() {
   };
 }
 
+// Used only with fixed, in-module SQL column names. Nested CASE avoids
+// evaluating JSON functions on malformed rows regardless of WHERE evaluation order.
+function messageText(column = 'data_json') {
+  return `case when json_valid(${column}) then
+    case when json_type(${column}, '$.msg_content') = 'text'
+      then json_extract(${column}, '$.msg_content') end
+    end`;
+}
+
+function firstUserText(sessionColumn) {
+  const text = messageText();
+  return `(select ${text} from local_runtime_message_rows
+    where session_id = ${sessionColumn} and role = 'user' and ${text} is not null
+    order by id limit 1)`;
+}
+
 function listSessions(limit = 20) {
   const rows = query(
     "with recent as (select session_id, count(*) as messages, max(created_at_ms) as lastActivityMs " +
     "from local_runtime_message_rows group by session_id order by lastActivityMs desc, session_id limit ?) " +
     "select recent.*, datetime(lastActivityMs/1000,'unixepoch','localtime') as lastActivity, " +
-    "(select json_extract(data_json,'$.msg_content') from local_runtime_message_rows " +
-    "where session_id = recent.session_id and role = 'user' order by id limit 1) as firstUserMessage " +
+    `${firstUserText('recent.session_id')} as firstUserMessage ` +
     "from recent order by lastActivityMs desc, session_id",
     [limit]
   );
@@ -72,7 +87,7 @@ function recentSessionActivity(limit, includeQueue = false) {
   return module.exports.query(
     `SELECT s.session_id, s.title, s.status, s.updated_at_ms, s.error_message, ${summary},
             m.role AS last_role, m.created_at_ms AS last_ms,
-            substr(json_extract(m.data_json, '$.msg_content'), 1, 200) AS last_text
+            substr(${messageText('m.data_json')}, 1, 200) AS last_text
      from local_runtime_sessions s
      LEFT JOIN local_runtime_message_rows m ON m.session_id = s.session_id AND m.id = (
        SELECT id FROM local_runtime_message_rows WHERE session_id = s.session_id ORDER BY id DESC LIMIT 1
@@ -141,19 +156,45 @@ function limitMessageText(message, field, maxChars) {
 function readSessionMessages(sid, limit, includeThinking = false, before = null, maxChars = 0) {
   const withThinking = includeThinking === true;
   const useBefore = Number.isFinite(Number(before)) && Number(before) > 0;
+  // Keep bounded text previews inside SQLite: CLI output has a fixed byte
+  // budget, even when the caller only wants a few code points of a large row.
+  const bounded = Number.isSafeInteger(maxChars) && maxChars > 0 && maxChars < 2147483647;
+  const fields = withThinking ? ['content', 'thinking'] : ['content'];
+  // SQLite TEXT length/substr and CLI JSON output stop at an embedded NUL.
+  // Quote only those strings before the CLI boundary and preview them in JS.
+  const markNul = fields.map(field =>
+    `typeof(${field})='text' and instr(${field},char(0)) > 0 as ${field}Nul`).join(', ');
+  const selectFields = fields.flatMap(field => {
+    const preview = bounded ? `when typeof(${field})='text' then substr(${field},1,?) ` : '';
+    const projections = [
+      `case when ${field}Nul then json_quote(${field}) ${preview}else ${field} end as ${field}`,
+      `${field}Nul`,
+    ];
+    if (bounded) projections.push(
+      `case when not ${field}Nul and typeof(${field})='text' then length(${field}) end as ${field}Chars`
+    );
+    return projections;
+  }).join(', ');
   const rows = query(
-    "select id, role, created_at_ms, " +
-    "json_extract(data_json,'$.msg_content') as content, " +
-    (withThinking ? "json_extract(data_json,'$.thinking_content') as thinking, " : '') +
-    "json_extract(data_json,'$.tool_calls') as toolCalls " +
-    "from local_runtime_message_rows where session_id=? " +
+    // Probe one extra ID, not one extra payload. A large previous message must
+    // not consume the sqlite3 output budget of the visible page.
+    "with ids as (select session_id, id from local_runtime_message_rows where session_id=? " +
     (useBefore ? 'and id < ? ' : '') +
-    "order by id desc limit ?",
-    useBefore ? [sid, Number(before), limit + 1] : [sid, limit + 1]
+    "order by id desc limit ?), page as (select * from ids order by id desc limit ?), payload as (" +
+    "select m.id, m.role, m.created_at_ms, (select count(*) from ids) as probedCount, " +
+    "case when json_valid(data_json) then json_extract(data_json,'$.msg_content') end as content, " +
+    (withThinking ? "case when json_valid(data_json) then json_extract(data_json,'$.thinking_content') end as thinking, " : '') +
+    "case when json_valid(data_json) then json_extract(data_json,'$.tool_calls') end as toolCalls " +
+    "from page join local_runtime_message_rows m using (session_id, id)), " +
+    `marked as (select *, ${markNul} from payload) ` +
+    `select id, role, created_at_ms, probedCount, toolCalls, ${selectFields} from marked order by id desc`,
+    [sid, ...(useBefore ? [Number(before)] : []), limit + 1, limit, ...(bounded ? fields.map(() => maxChars) : [])]
   );
-  const hasMore = rows.length > limit;
-  if (hasMore) rows.pop();
+  const hasMore = Number(rows[0]?.probedCount ?? 0) > limit;
   const messages = rows.reverse().map((r) => {
+    for (const field of fields) {
+      if (r[field + 'Nul']) r[field] = JSON.parse(r[field]);
+    }
     const m = {
       id: Number(r.id),
       role: r.role,
@@ -165,8 +206,15 @@ function readSessionMessages(sid, limit, includeThinking = false, before = null,
       m.tools = calls.map((c) => c?.tool_name).filter(Boolean);
     }
     if (withThinking && r.thinking) m.thinking = r.thinking;
-    limitMessageText(m, 'content', maxChars);
-    limitMessageText(m, 'thinking', maxChars);
+    for (const field of fields) {
+      if (bounded && r[field + 'Chars'] > maxChars) {
+        m[field + 'Chars'] = r[field + 'Chars'];
+        m[field + 'Truncated'] = true;
+      } else {
+        // Non-text legacy payloads retain their original conversion rules.
+        limitMessageText(m, field, maxChars);
+      }
+    }
     return m;
   });
   return {
@@ -212,12 +260,11 @@ function search(queryText, limit = 20, includeTitles = true) {
 
   const remaining = limit - hits.length;
   if (!remaining) return hits;
+  const text = messageText();
   const rows = query(
-    "select session_id, role, created_at_ms, " +
-    "json_extract(data_json,'$.msg_content') as content " +
-    "from local_runtime_message_rows " +
-    "where json_extract(data_json,'$.msg_content') like ? escape '\\' " +
-    "order by id desc limit ?",
+    `select session_id, role, created_at_ms, ${text} as content
+     from local_runtime_message_rows where (${text}) like ? escape '\\'
+     order by id desc limit ?`,
     [pattern, remaining]
   );
   for (const r of rows) {
@@ -291,8 +338,7 @@ function recentlyTouchedSessions(limit = 3) {
 function sessionMeta(sessionId) {
   const row = one(
     `SELECT s.session_id, s.title, s.status, s.error_message, s.updated_at_ms, s.archived,
-            (SELECT json_extract(data_json, '$.msg_content') FROM local_runtime_message_rows
-             WHERE session_id = target.id AND role = 'user' ORDER BY id LIMIT 1) AS first_user_message
+            ${firstUserText('target.id')} AS first_user_message
      FROM (SELECT ? AS id) target
      LEFT JOIN local_runtime_sessions s ON s.session_id = target.id LIMIT 1`,
     [sessionId]

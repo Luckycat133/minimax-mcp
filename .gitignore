@@ -3,6 +3,7 @@ node_modules/
 screenshots/
 .DS_Store
 .cache/
+.ruff_cache/
 dist/
 *.sqlite
 *.sqlite3

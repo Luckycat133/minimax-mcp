@@ -1,9 +1,14 @@
 name: Offline macOS checks
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches:
       - main
+      - 'refactor/*'
       - 'chore/refactor-redundancy-*'
   pull_request:
 
@@ -21,6 +26,14 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
+      - name: Run static syntax and type checks
+        run: |
+          files=$(git ls-files '*.js')
+          if [ -n "$files" ]; then
+            printf '%s\n' "$files" | xargs node --check
+          fi
+          python3 -m py_compile scripts/mac_gui.py
+          swiftc -typecheck scripts/ocr.swift
       - name: Run isolated stdio and fixture tests
         env:
           MINIMAX_MCP_HOME: ${{ runner.temp }}/minimax-mcp

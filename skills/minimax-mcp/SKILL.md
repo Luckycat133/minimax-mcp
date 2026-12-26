@@ -8,8 +8,8 @@ description: "Inspect MiniMax Code (MCode) status and quota, read native session
 `minimax-mcp` is invoked headlessly via Node without mounting permanent MCP tools (zero idle context tax):
 
 ```bash
-/Users/jack/.local/bin/node -e '
-  require("/Users/jack/Documents/DevProjects/minimax-mcp/mcp-server")
+node -e '
+  require("./mcp-server")
     .callTool("<tool_name>", <json_args>)
     .then(r => { for (const c of r.content || []) console.log(c.text); });
 '

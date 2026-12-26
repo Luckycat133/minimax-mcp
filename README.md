@@ -6,7 +6,7 @@
 
 `minimax-mcp` 是 macOS 上 MiniMax Code 的本地 stdio MCP 服务和 Agent Skill。它提供会话检索、任务调度、Bot Studio 对话、问卷和额度状态。会话数据从 MiniMax 的 SQLite 运行时库只读获取，原生会话的定向控制通过 Chrome DevTools Protocol（CDP）完成。
 
-0.3.5 的后台任务观察覆盖全部活动任务；短暂数据库或落盘失败保留待处理状态，不会报告假完成或中断 stdio。
+0.3.5 的后台任务观察覆盖全部活动任务；短暂数据库或落盘失败保留待处理状态，不会报告假完成或中断 stdio。未发布加固项（见 `CHANGELOG.md` `[Unreleased]`）涵盖 `scripts/mac_gui.py` 清理冗余 `AXValueCreate` 声明、stdio 帧长度上限与 UTF-8 边界校验、代理环回/令牌鉴权与响应上限，以及原子临时落盘。
 
 ## 工具
 
@@ -44,7 +44,9 @@ npm run doctor
       "args": ["/path/to/minimax-mcp/mcp-server.js"],
       "env": {
         "MINIMAX_PYTHON": "python3",
-        "MINIMAX_SQLITE_BIN": "sqlite3"
+        "MINIMAX_SQLITE_BIN": "sqlite3",
+        "MINIMAX_MCP_HOME": "/path/to/isolated-home",
+        "MINIMAX_DB_PATH": "/path/to/isolated-home/mm.db"
       }
     }
   }
@@ -83,7 +85,7 @@ node scripts/launch-with-debug.js
 
 ```sh
 npm run test:mcp
-node scripts/test-all-tools-benchmark.js
+node tests/benchmarks/all-tools-benchmark.js
 ```
 
 用 `npm run test:audit` 在临时目录运行审计准入与脱敏回归。测试使用隔离的 stdio 服务和 loopback Bot 替身。
