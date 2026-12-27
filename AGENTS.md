@@ -2,7 +2,7 @@
 
 ## 架构边界
 
-薄 MCP 层 + 本地 gateway 严格分离：`mcp-server.js` 仅转发；改工具面只动 `src/mcp/`（handler 只做参数校验、前台校验和错误转换，不写底层实现）；改数据/GUI/OCR 只动 `src/gateway/` 与 `scripts/mac_gui.py`、`scripts/ocr.swift`；配套 Skill 在 `skills/minimax-mcp/`。
+薄 MCP 层 + 本地 gateway 严格分离：`mcp-server.js` 仅转发；改工具面只动 `src/mcp/`（handler 只做参数校验、前台校验和错误转换，不写底层实现）；改数据/GUI/OCR 只动 `src/gateway/`（含 `db.js`、`db-core.js`、`db-queries.js`、`db-turns.js`、`miniapp-remote-proxy.js`、`miniapp-ws-proxy.js`）与 `scripts/mac_gui.py`、`scripts/mac_gui_ffi.py`、`scripts/mac_gui_actions.py`、`scripts/ocr.swift`；配套 Skill 在 `skills/minimax-mcp/`。
 
 ## 校验与打包命令
 
